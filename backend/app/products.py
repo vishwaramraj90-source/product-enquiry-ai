@@ -51,7 +51,7 @@ def _public_product(doc):
         "description": doc.get("description", ""),
         "category": doc["category"],
         "price": doc["price"],
-        "image_url": image_url(doc.get("image_filename")),
+        "image_url": doc.get("image_url") or image_url(doc.get("image_filename")),
     }
 
 

@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+
+# Node
+node_modules/
+frontend/dist/
+
+# Secrets
+.env
+backend/.env
+frontend/.env
+frontend/.env.local
+
+# Test output
+reports/
+screenshots/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+backend/uploads/*

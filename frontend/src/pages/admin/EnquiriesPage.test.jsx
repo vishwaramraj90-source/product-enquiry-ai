@@ -1,0 +1,142 @@
+
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import EnquiriesPage from "./EnquiriesPage";
+import { api } from "../../lib/api";
+import { exportEnquiries } from "../../lib/exportEnquiries";
+
+vi.mock("../../lib/api", () => ({
+  api: {
+    get: vi.fn(),
+    patch: vi.fn(),
+  },
+  errorMessage: vi.fn((err, fallback) => err.message || fallback),
+}));
+
+vi.mock("../../lib/exportEnquiries", () => ({
+  exportEnquiries: vi.fn(),
+}));
+
+const enquiries = [
+  {
+    id: "1",
+    customer_name: "Arun",
+    email: "arun@gmail.com",
+    phone: "9876543210",
+    product_name: "Wireless Headphones",
+    message: "Please share the price.",
+    status: "New",
+    created_at: "2026-12-10T10:00:00Z",
+  },
+  {
+    id: "2",
+    customer_name: "Priya",
+    email: "priya@gmail.com",
+    phone: "9876543211",
+    product_name: "Smart Watch",
+    message: "Is this available?",
+    status: "Resolved",
+    created_at: "2026-12-10T11:00:00Z",
+  },
+];
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  api.get.mockResolvedValue({
+    data: { enquiries },
+  });
+});
+
+describe("EnquiriesPage", () => {
+  it("displays customer enquiries", async () => {
+    render(<EnquiriesPage />);
+
+    expect(await screen.findByText("Arun")).toBeInTheDocument();
+    expect(screen.getByText("Priya")).toBeInTheDocument();
+    expect(screen.getByText("Wireless Headphones")).toBeInTheDocument();
+  });
+
+  it("displays enquiry counts", async () => {
+    render(<EnquiriesPage />);
+
+    await screen.findByText("Arun");
+
+    expect(screen.getByText("Showing 2 of 2 enquiries")).toBeInTheDocument();
+    expect(screen.getByText("Total enquiries")).toBeInTheDocument();
+  });
+
+  it("searches enquiries by customer name", async () => {
+    const user = userEvent.setup();
+    render(<EnquiriesPage />);
+
+    await screen.findByText("Arun");
+
+    await user.type(
+      screen.getByLabelText("Search enquiries"),
+      "Priya"
+    );
+
+    expect(screen.getByText("Priya")).toBeInTheDocument();
+    expect(screen.queryByText("Arun")).not.toBeInTheDocument();
+  });
+
+  it("filters enquiries by status", async () => {
+    const user = userEvent.setup();
+    render(<EnquiriesPage />);
+
+    await screen.findByText("Arun");
+
+    await user.selectOptions(
+      screen.getByLabelText("Filter by status"),
+      "Resolved"
+    );
+
+    expect(screen.getByText("Priya")).toBeInTheDocument();
+    expect(screen.queryByText("Arun")).not.toBeInTheDocument();
+  });
+
+  it("updates an enquiry status", async () => {
+    const user = userEvent.setup();
+
+    api.patch.mockResolvedValue({
+      data: {
+        enquiry: { ...enquiries[0], status: "In Progress" },
+      },
+    });
+
+    render(<EnquiriesPage />);
+
+    await screen.findByText("Arun");
+
+    await user.selectOptions(
+      document.getElementById("status-1"),
+      "In Progress"
+    );
+
+    await waitFor(() => {
+      expect(api.patch).toHaveBeenCalledWith("/admin/enquiries/1", {
+        status: "In Progress",
+      });
+    });
+
+    expect(document.getElementById("status-1")).toHaveValue("In Progress");
+
+expect(
+  screen.getByText("Arun").closest("article").querySelector("span")
+).toHaveTextContent("In Progress");
+  });
+
+  it("exports enquiries as CSV", async () => {
+    const user = userEvent.setup();
+    render(<EnquiriesPage />);
+
+    await screen.findByText("Arun");
+
+    await user.click(
+      screen.getByRole("button", { name: "Download CSV" })
+    );
+
+    expect(exportEnquiries).toHaveBeenCalledWith(enquiries);
+  });
+});

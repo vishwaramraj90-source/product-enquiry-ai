@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { api, errorMessage, formatPrice } from "../../lib/api";
+import { api, errorMessage, formatPrice, getImageUrl } from "../../lib/api";
 import { CATEGORIES } from "../../lib/constants";
 import Alert from "../../components/Alert";
 import ConfirmDialog from "../../components/ConfirmDialog";
@@ -107,7 +107,11 @@ export default function ProductsPage() {
                   <tr key={p.id} className={loading ? "opacity-60" : ""}>
                     <td className="px-4 py-3">
                       {p.image_url ? (
-                        <img src={p.image_url} alt="" className="h-12 w-12 rounded-md object-cover ring-1 ring-slate-200" />
+                        <img
+                         src={getImageUrl(p.image_url)}
+                         alt={p.name}
+                        className="h-12 w-12 rounded-md object-cover ring-1 ring-slate-200"
+/>
                       ) : (
                         <div className="h-12 w-12 rounded-md bg-slate-100" />
                       )}

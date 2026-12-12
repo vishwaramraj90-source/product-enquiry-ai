@@ -3,7 +3,19 @@ import axios from "axios";
 export const TOKEN_KEY = "pea_admin_token";
 export const SESSION_EXPIRED_EVENT = "pea:session-expired";
 
-export const api = axios.create({ baseURL: "/api", timeout: 20000 });
+export const api = axios.create({
+  baseURL: import.meta.env.VITE_API_BASE_URL || "/api",
+  timeout: 20000,
+});
+
+export function getImageUrl(url) {
+  if (!url || !url.startsWith("/")) return url;
+
+  const backendUrl = import.meta.env.VITE_API_BASE_URL;
+  return backendUrl
+    ? `${new URL(backendUrl).origin}${url}`
+    : url;
+}
 
 api.interceptors.request.use((config) => {
   const token = localStorage.getItem(TOKEN_KEY);
@@ -33,5 +45,8 @@ export function errorMessage(error, fallback) {
 }
 
 export function formatPrice(value) {
-  return new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR" }).format(value);
+  return new Intl.NumberFormat("en-IN", {
+    style: "currency",
+    currency: "INR",
+  }).format(value);
 }

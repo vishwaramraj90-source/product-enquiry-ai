@@ -1,7 +1,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { api, errorMessage, formatPrice } from "../lib/api";
+import { api, errorMessage, formatPrice, getImageUrl } from "../lib/api";
 import Chatbot from "../components/Chatbot";
 import robot from "../assets/robot-assistant.jpeg";
 
@@ -321,7 +321,7 @@ export default function Home() {
 
                   {product.image_url ? (
                     <img
-                      src={product.image_url}
+                      src={getImageUrl(product.image_url)}
                       alt={product.name}
                       className="h-full w-full object-contain"
                     />

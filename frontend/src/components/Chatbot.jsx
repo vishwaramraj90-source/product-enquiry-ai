@@ -1,6 +1,6 @@
 
 import { useEffect, useRef, useState } from "react";
-import { api, errorMessage, formatPrice } from "../lib/api";
+import { api, errorMessage, formatPrice, getImageUrl } from "../lib/api";
 
 export default function Chatbot({ onSelectProduct }) {
   const [isOpen, setIsOpen] = useState(false);
@@ -129,7 +129,7 @@ export default function Chatbot({ onSelectProduct }) {
                           <div className="flex h-36 items-center justify-center bg-slate-100">
                             {product.image_url ? (
                               <img
-                                src={product.image_url}
+                                src={getImageUrl(product.image_url)}
                                 alt={product.name}
                                 className="h-full w-full object-contain"
                               />

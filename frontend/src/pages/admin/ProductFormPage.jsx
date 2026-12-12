@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { api, errorMessage } from "../../lib/api";
+import { api, errorMessage, getImageUrl } from "../../lib/api";
 import { ALLOWED_IMAGE_TYPES, CATEGORIES, MAX_IMAGE_MB } from "../../lib/constants";
 import Alert from "../../components/Alert";
 
@@ -129,7 +129,7 @@ export default function ProductFormPage() {
     return <p className="text-sm text-slate-500">Loading product…</p>;
   }
 
-  const shownImage = previewUrl || currentImageUrl;
+  const shownImage = previewUrl || getImageUrl(currentImageUrl);
 
   return (
     <div className="mx-auto max-w-3xl space-y-6">

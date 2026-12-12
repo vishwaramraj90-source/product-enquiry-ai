@@ -15,7 +15,7 @@ bp = Blueprint("products", __name__)
 
 
 def _upload_folder():
-    """Resolve the same uploads folder used by save_image()."""
+    """Resolve the uploads folder used by save_image()."""
     folder = current_app.config.get("UPLOAD_FOLDER")
 
     if not folder:
@@ -44,14 +44,16 @@ def _filters_from_request():
 
 
 def _public_product(doc):
-    """Fields safe for customers. Stock levels and timestamps stay internal."""
+    """Return product fields safe for customers."""
     return {
         "id": str(doc["_id"]),
         "name": doc["name"],
         "description": doc.get("description", ""),
         "category": doc["category"],
         "price": doc["price"],
-        "image_url": doc.get("image_url") or image_url(doc.get("image_filename")),
+        "image_url": doc.get("image_url") or image_url(
+            doc.get("image_filename")
+        ),
     }
 
 
@@ -85,11 +87,11 @@ def _find_product_or_none(product_id):
 
 @bp.route("/uploads/<path:filename>", methods=["GET"])
 def serve_upload(filename):
-    """Serve uploaded product images from the backend uploads folder."""
+    """Serve uploaded product images."""
     return send_from_directory(_upload_folder(), filename)
 
 
-# ---------- Public (customer) endpoints ----------
+# ---------- Public customer endpoints ----------
 
 @bp.route("/api/products", methods=["GET"])
 def list_products_public():
@@ -201,14 +203,23 @@ def update_product(product_id):
     old_filename = doc.get("image_filename")
 
     if image_ext is not None:
-        fields["image_filename"] = save_image(new_image, image_ext)
+        new_filename = save_image(new_image, image_ext)
+        fields["image_filename"] = new_filename
+
+        # Remove the old Cloudinary URL so the new uploaded image is used.
+        fields["image_url"] = None
 
     fields["updated_at"] = datetime.now(timezone.utc)
 
-    get_db().products.update_one(
-        {"_id": doc["_id"]},
-        {"$set": fields}
-    )
+    try:
+        get_db().products.update_one(
+            {"_id": doc["_id"]},
+            {"$set": fields}
+        )
+    except Exception:
+        if image_ext is not None:
+            delete_image(new_filename)
+        raise
 
     if image_ext is not None and old_filename:
         delete_image(old_filename)

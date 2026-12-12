@@ -3,8 +3,19 @@
 AI-powered product assistance and recommendation platform.
 
 ## Status
-Phase 2 (admin side): admin login, JWT logout, product CRUD, image upload, dashboard statistics, and protected admin pages.
-Customer storefront homepage: not yet built (placeholder page only).
+
+Core development completed.
+
+- Customer storefront with product catalogue and category filters
+- Admin authentication and protected dashboard
+- Product management (add, edit, delete)
+- Customer product enquiries and status tracking
+- AI shopping assistant
+- Admin and customer email notifications
+- CSV enquiry export
+- Responsive frontend
+- Backend automated tests (44 passed)
+- Frontend production build successful
 
 ## Tech Stack (Phase 1 versions)
 | Layer    | Tool            | Version |

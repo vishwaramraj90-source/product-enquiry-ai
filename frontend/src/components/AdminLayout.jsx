@@ -2,12 +2,14 @@
 import { useState } from "react";
 import { NavLink, Outlet, useNavigate } from "react-router-dom";
 import { useAuth } from "../auth/AuthContext";
+import AdminNotificationBell from "./AdminNotificationBell";
 
 const navItems = [
   { to: "/admin/dashboard", label: "Dashboard" },
   { to: "/admin/products", label: "Products" },
   { to: "/admin/products/add", label: "Add product" },
   { to: "/admin/enquiries", label: "Enquiries" },
+  { to: "/admin/notifications", label: "Notifications" },
 ];
 
 export default function AdminLayout() {
@@ -83,15 +85,18 @@ export default function AdminLayout() {
       {/* Mobile top bar */}
       <header className="sticky top-0 z-40 flex items-center justify-between bg-navy px-4 py-3 text-white lg:hidden">
         <p className="font-semibold">Product Enquiry AI</p>
-        <button
-          type="button"
-          onClick={() => setOpen((v) => !v)}
-          aria-expanded={open}
-          aria-label="Toggle navigation"
-          className="rounded-md px-3 py-1 text-sm font-medium hover:bg-white/10"
-        >
-          {open ? "Close" : "Menu"}
-        </button>
+        <div className="flex items-center gap-2">
+          <AdminNotificationBell darkTrigger />
+          <button
+            type="button"
+            onClick={() => setOpen((v) => !v)}
+            aria-expanded={open}
+            aria-label="Toggle navigation"
+            className="rounded-md px-3 py-1 text-sm font-medium hover:bg-white/10"
+          >
+            {open ? "Close" : "Menu"}
+          </button>
+        </div>
       </header>
 
       {/* Mobile navigation drawer */}
@@ -110,6 +115,16 @@ export default function AdminLayout() {
       )}
 
       <main className="lg:pl-64">
+        {/* Desktop top header bar with notification bell */}
+        <header className="sticky top-0 z-20 hidden items-center justify-between border-b border-slate-200 bg-white/95 px-6 py-3 backdrop-blur lg:flex">
+          <p className="text-sm font-medium text-slate-500">
+            Admin Management Console
+          </p>
+          <div className="flex items-center gap-3">
+            <AdminNotificationBell />
+          </div>
+        </header>
+
         <div className="mx-auto max-w-6xl px-4 py-6 sm:px-6 lg:py-8">
           <Outlet />
         </div>

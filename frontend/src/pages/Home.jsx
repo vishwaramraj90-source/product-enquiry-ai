@@ -2,6 +2,10 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, errorMessage, formatPrice } from "../lib/api";
 import Chatbot from "../components/Chatbot";
+import CustomerNotificationBell, {
+  CUSTOMER_TOKEN_EVENT,
+  CUSTOMER_TOKEN_KEY,
+} from "../components/CustomerNotificationBell";
 import ProductImage from "../components/ProductImage";
 import robot from "../assets/robot-assistant.jpeg";
 
@@ -148,6 +152,10 @@ export default function Home() {
       });
 
       const data = response.data || {};
+      if (data.customer_token) {
+        localStorage.setItem(CUSTOMER_TOKEN_KEY, data.customer_token);
+        window.dispatchEvent(new Event(CUSTOMER_TOKEN_EVENT));
+      }
       setSubmitResult({
         message: data.message || "Your enquiry has been submitted successfully.",
         warning: data.warning || "",
@@ -196,17 +204,22 @@ export default function Home() {
             >
               Admin
             </Link>
+
+            <CustomerNotificationBell />
           </nav>
 
-          <button
-            type="button"
-            onClick={() => setMobileMenuOpen((v) => !v)}
-            aria-expanded={mobileMenuOpen}
-            aria-label="Toggle navigation menu"
-            className="rounded-lg border border-slate-200 px-3 py-1.5 text-sm font-semibold text-slate-700 sm:hidden"
-          >
-            {mobileMenuOpen ? "Close" : "Menu"}
-          </button>
+          <div className="flex items-center gap-2 sm:hidden">
+            <CustomerNotificationBell />
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen((v) => !v)}
+              aria-expanded={mobileMenuOpen}
+              aria-label="Toggle navigation menu"
+              className="rounded-lg border border-slate-200 px-3 py-1.5 text-sm font-semibold text-slate-700"
+            >
+              {mobileMenuOpen ? "Close" : "Menu"}
+            </button>
+          </div>
         </div>
 
         {mobileMenuOpen && (

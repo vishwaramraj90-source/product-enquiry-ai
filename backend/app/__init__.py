@@ -10,6 +10,7 @@ from .db import init_db
 from .products import bp as products_bp
 from .enquiries import bp as enquiries_bp
 from .ai_assistant import bp as ai_bp
+from .notifications import bp as notifications_bp
 
 
 def create_app(config_class=Config, mongo_client=None):
@@ -54,6 +55,7 @@ def create_app(config_class=Config, mongo_client=None):
     app.register_blueprint(products_bp)
     app.register_blueprint(enquiries_bp)
     app.register_blueprint(ai_bp)
+    app.register_blueprint(notifications_bp)
 
     # Root & health checks
     @app.route("/", methods=["GET"])

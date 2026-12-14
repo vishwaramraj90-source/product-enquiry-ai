@@ -10,6 +10,7 @@ import DashboardPage from "./pages/admin/DashboardPage";
 import ProductsPage from "./pages/admin/ProductsPage";
 import ProductFormPage from "./pages/admin/ProductFormPage";
 import EnquiriesPage from "./pages/admin/EnquiriesPage";
+import NotificationsPage from "./pages/admin/NotificationsPage";
 
 function AppContent() {
   return (
@@ -47,6 +48,11 @@ function AppContent() {
         <Route
           path="/admin/enquiries"
           element={<EnquiriesPage />}
+        />
+
+        <Route
+          path="/admin/notifications"
+          element={<NotificationsPage />}
         />
       </Route>
 

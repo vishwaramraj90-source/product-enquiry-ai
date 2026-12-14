@@ -1,4 +1,4 @@
-from pymongo import ASCENDING, MongoClient
+from pymongo import ASCENDING, DESCENDING, MongoClient
 
 
 def init_db(app, client=None):
@@ -25,3 +25,7 @@ def _ensure_indexes(db):
     db.revoked_tokens.create_index([("expires_at", ASCENDING)], expireAfterSeconds=0)
     db.products.create_index([("name", ASCENDING)])
     db.products.create_index([("category", ASCENDING)])
+    db.enquiries.create_index([("email", ASCENDING), ("created_at", DESCENDING)])
+    db.notifications.create_index([("notification_id", ASCENDING)], unique=True)
+    db.notifications.create_index([("recipient", ASCENDING), ("is_read", ASCENDING), ("created_at", DESCENDING)])
+    db.notifications.create_index([("dedupe_key", ASCENDING)], unique=True, sparse=True)

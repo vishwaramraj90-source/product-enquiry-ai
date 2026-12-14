@@ -326,3 +326,111 @@ def send_customer_enquiry_confirmation(enquiry):
         html_body,
     )
     return _send_email(msg, "Customer confirmation", text_body=text_body, html_body=html_body)
+
+
+def send_admin_reply_email(enquiry, reply_message):
+    config = current_app.config
+    customer_email = str(enquiry.get("email", "")).strip()
+    sender = str(config.get("MAIL_FROM") or config.get("MAIL_USERNAME") or "").strip()
+    admin_email = str(config.get("ADMIN_EMAIL") or "").strip()
+
+    if not customer_email:
+        reason = "Admin reply email skipped: customer email is missing."
+        logger.error("%s", reason)
+        _set_last_email_meta(error=reason, provider=None)
+        return False
+
+    subject = f"Reply to Your Enquiry: {enquiry['product_name']}"
+    text_body = (
+        f"Hello {enquiry['customer_name']},\n\n"
+        f"Our team has replied to your enquiry about {enquiry['product_name']}:\n\n"
+        f"{reply_message}\n\n"
+        "Thank you,\n"
+        "Product Enquiry AI Team"
+    )
+    html_body = f"""
+        <div style="font-family: Arial, sans-serif; color: #1e293b; max-width: 600px;">
+          <h2 style="color: #7c3aed; margin-bottom: 12px;">New Reply to Your Enquiry</h2>
+          <p>Hello {html.escape(str(enquiry['customer_name']))},</p>
+          <p>Our team has replied regarding <strong>{html.escape(str(enquiry['product_name']))}</strong>:</p>
+          <div style="background: #f5f3ff; border-left: 4px solid #7c3aed; border-radius: 6px; padding: 14px; margin: 16px 0; white-space: pre-wrap;">{html.escape(str(reply_message))}</div>
+          <p style="color: #64748b; font-size: 13px;">— Product Enquiry AI Team</p>
+        </div>
+    """
+
+    msg = _build_email_message(
+        customer_email,
+        sender or "noreply@localhost",
+        subject,
+        text_body,
+        html_body,
+        reply_to=admin_email or None,
+    )
+    return _send_email(msg, "Admin reply", text_body=text_body, html_body=html_body)
+
+
+def send_customer_status_update_email(enquiry):
+    config = current_app.config
+    customer_email = str(enquiry.get("email", "")).strip()
+    sender = str(config.get("MAIL_FROM") or config.get("MAIL_USERNAME") or "").strip()
+
+    if not customer_email:
+        return False
+
+    status = enquiry.get("status", "Updated")
+    subject = f"Enquiry {status}: {enquiry['product_name']}"
+    text_body = (
+        f"Hello {enquiry['customer_name']},\n\n"
+        f"The status of your enquiry for {enquiry['product_name']} has been updated to: {status}.\n\n"
+        "Thank you,\n"
+        "Product Enquiry AI Team"
+    )
+    html_body = f"""
+        <div style="font-family: Arial, sans-serif; color: #1e293b; max-width: 600px;">
+          <h2 style="color: #7c3aed; margin-bottom: 12px;">Enquiry Status Update</h2>
+          <p>Hello {html.escape(str(enquiry['customer_name']))},</p>
+          <p>Your enquiry for <strong>{html.escape(str(enquiry['product_name']))}</strong> is now marked as <strong>{html.escape(str(status))}</strong>.</p>
+          <p style="color: #64748b; font-size: 13px;">— Product Enquiry AI Team</p>
+        </div>
+    """
+
+    msg = _build_email_message(
+        customer_email,
+        sender or "noreply@localhost",
+        subject,
+        text_body,
+        html_body,
+    )
+    return _send_email(msg, "Customer status update", text_body=text_body, html_body=html_body)
+
+
+def send_customer_message_notification_to_admin(enquiry, customer_message):
+    config = current_app.config
+    admin_email = str(config.get("ADMIN_EMAIL") or "").strip()
+    sender = str(config.get("MAIL_FROM") or config.get("MAIL_USERNAME") or "").strip()
+
+    if not admin_email:
+        return False
+
+    subject = f"New Customer Message: {enquiry['product_name']}"
+    text_body = (
+        f"{enquiry['customer_name']} ({enquiry['email']}) sent a follow-up message on {enquiry['product_name']}:\n\n"
+        f"{customer_message}\n"
+    )
+    html_body = f"""
+        <div style="font-family: Arial, sans-serif; color: #1e293b; max-width: 600px;">
+          <h2 style="color: #7c3aed; margin-bottom: 12px;">New Customer Follow-up Message</h2>
+          <p><strong>{html.escape(str(enquiry['customer_name']))}</strong> ({html.escape(str(enquiry['email']))}) sent a message regarding <strong>{html.escape(str(enquiry['product_name']))}</strong>:</p>
+          <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px; margin: 16px 0; white-space: pre-wrap;">{html.escape(str(customer_message))}</div>
+        </div>
+    """
+
+    msg = _build_email_message(
+        admin_email,
+        sender or "noreply@localhost",
+        subject,
+        text_body,
+        html_body,
+        reply_to=enquiry.get("email"),
+    )
+    return _send_email(msg, "Admin follow-up notification", text_body=text_body, html_body=html_body)

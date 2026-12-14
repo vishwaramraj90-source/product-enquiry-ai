@@ -9,6 +9,7 @@ import { exportEnquiries } from "../../lib/exportEnquiries";
 vi.mock("../../lib/api", () => ({
   api: {
     get: vi.fn(),
+    post: vi.fn(),
     patch: vi.fn(),
   },
   errorMessage: vi.fn((err, fallback) => err.message || fallback),
@@ -169,5 +170,45 @@ expect(
     expect(
       await screen.findByText("Live SMTP connection and authentication succeeded.")
     ).toBeInTheDocument();
+  });
+
+  it("sends an admin reply from enquiry details modal", async () => {
+    const user = userEvent.setup();
+    api.post.mockResolvedValue({
+      data: {
+        message: "Reply sent.",
+        email_sent: true,
+        enquiry: {
+          ...enquiries[0],
+          status: "In Progress",
+          replies: [
+            {
+              id: "r1",
+              sender: "admin",
+              message: "The price is ₹2,499.",
+              created_at: "2026-12-14T10:30:00Z",
+            },
+          ],
+        },
+      },
+    });
+
+    render(<EnquiriesPage />);
+    await screen.findByText("Arun");
+
+    await user.click(screen.getAllByRole("button", { name: "View details" })[0]);
+    await user.type(
+      screen.getByPlaceholderText("Write your reply to the customer..."),
+      "The price is ₹2,499."
+    );
+    await user.click(screen.getByRole("button", { name: "Send Reply" }));
+
+    await waitFor(() => {
+      expect(api.post).toHaveBeenCalledWith("/admin/enquiries/1/reply", {
+        message: "The price is ₹2,499.",
+      });
+    });
+
+    expect(await screen.findByText("Reply sent.")).toBeInTheDocument();
   });
 });

@@ -1,20 +1,31 @@
 
 import re
 import logging
+import uuid
 from datetime import datetime, timezone, timedelta
 
 from bson import ObjectId
-from flask import Blueprint, current_app, jsonify, request
+from flask import Blueprint, current_app, g, jsonify, request
 
 from .auth import admin_required
 from .config import get_email_warnings, validate_email_config, validate_smtp_config
 from .db import get_db
+from .notifications import (
+    ADMIN_RECIPIENT,
+    create_customer_token,
+    create_notification,
+    customer_recipient,
+    customer_required,
+)
 from .validation import is_valid_object_id
 from .email_service import (
     get_last_email_error,
     get_last_email_provider,
-    send_new_enquiry_notification,
+    send_admin_reply_email,
     send_customer_enquiry_confirmation,
+    send_customer_message_notification_to_admin,
+    send_customer_status_update_email,
+    send_new_enquiry_notification,
     verify_smtp_connection,
 )
 
@@ -45,6 +56,7 @@ def _enquiry_data(doc):
         "phone": doc["phone"],
         "message": doc["message"],
         "status": doc["status"],
+        "replies": doc.get("replies", []),
         "email_status": doc.get("email_status"),
         "created_at": doc["created_at"].isoformat(),
         "updated_at": doc["updated_at"].isoformat(),
@@ -133,6 +145,32 @@ def create_enquiry():
 
     logger.info("Enquiry %s saved for product %s", doc["_id"], product_id)
 
+    # Create persistent in-app notifications (admin + customer)
+    create_notification(
+        db,
+        recipient=ADMIN_RECIPIENT,
+        title=f"New enquiry: {product['name']}",
+        message=f"{customer_name} sent an enquiry about {product['name']}.",
+        notification_type="enquiry_created",
+        related_enquiry_id=str(doc["_id"]),
+        customer_name=customer_name,
+        customer_email=email,
+        product_name=product["name"],
+        enquiry_message=message,
+        dedupe_key=f"admin:enquiry_created:{doc['_id']}",
+    )
+    create_notification(
+        db,
+        recipient=customer_recipient(email),
+        title=f"Enquiry submitted: {product['name']}",
+        message=f"Your enquiry for {product['name']} has been received. We will follow up soon.",
+        notification_type="enquiry_submitted",
+        related_enquiry_id=str(doc["_id"]),
+        product_name=product["name"],
+        enquiry_message=message,
+        dedupe_key=f"customer:enquiry_submitted:{doc['_id']}",
+    )
+
     admin_sent = bool(send_new_enquiry_notification(doc))
     admin_provider = get_last_email_provider()
     admin_error = None if admin_sent else (get_last_email_error() or "Admin email notification failed.")
@@ -162,6 +200,7 @@ def create_enquiry():
 
     response_body = {
         "enquiry": _enquiry_data(doc),
+        "customer_token": create_customer_token(email),
         "email_sent": admin_sent,
         "admin_email_sent": admin_sent,
         "customer_email_sent": customer_sent,
@@ -280,22 +319,195 @@ def update_enquiry(enquiry_id):
     if status not in allowed_statuses:
         return _error("Invalid enquiry status.", 400)
 
+    previous_status = doc.get("status")
+    now = datetime.now(timezone.utc)
+
     db.enquiries.update_one(
         {"_id": doc["_id"]},
         {
             "$set": {
                 "status": status,
-                "updated_at": datetime.now(timezone.utc),
+                "updated_at": now,
             }
         },
     )
 
     updated = db.enquiries.find_one({"_id": doc["_id"]})
 
-    return jsonify({
+    email_sent = None
+    if status != previous_status:
+        is_resolved = status == "Resolved"
+        create_notification(
+            db,
+            recipient=customer_recipient(updated["email"]),
+            title=(
+                f"Enquiry Resolved: {updated['product_name']}"
+                if is_resolved
+                else f"Enquiry Status Updated: {updated['product_name']}"
+            ),
+            message=(
+                f"Your enquiry for {updated['product_name']} has been marked as Resolved."
+                if is_resolved
+                else f"Your enquiry for {updated['product_name']} is now {status}."
+            ),
+            notification_type="enquiry_resolved" if is_resolved else "status_updated",
+            related_enquiry_id=str(updated["_id"]),
+            product_name=updated["product_name"],
+            dedupe_key=f"customer:status:{updated['_id']}:{status}:{now.isoformat()}",
+        )
+        email_sent = bool(send_customer_status_update_email(updated))
+
+    body = {
         "message": "Enquiry status updated.",
         "enquiry": _enquiry_data(updated),
+    }
+    if email_sent is not None:
+        body["email_sent"] = email_sent
+
+    return jsonify(body), 200
+
+
+# Admin replies to an enquiry
+@bp.route("/api/admin/enquiries/<enquiry_id>/reply", methods=["POST"])
+@admin_required
+def reply_to_enquiry(enquiry_id):
+    if not is_valid_object_id(enquiry_id):
+        return _error("Enquiry not found.", 404)
+
+    db = get_db()
+    doc = db.enquiries.find_one({"_id": ObjectId(enquiry_id)})
+    if doc is None:
+        return _error("Enquiry not found.", 404)
+
+    data = request.get_json(silent=True) or {}
+    reply_text = str(data.get("message", "")).strip()
+    new_status = str(data.get("status", "")).strip()
+
+    if not reply_text or len(reply_text) > 2000:
+        return _error("Reply message is required (maximum 2000 characters).", 400)
+
+    allowed_statuses = ["New", "In Progress", "Resolved"]
+    if new_status and new_status not in allowed_statuses:
+        return _error("Invalid enquiry status.", 400)
+
+    now = datetime.now(timezone.utc)
+    reply_entry = {
+        "id": uuid.uuid4().hex,
+        "sender": "admin",
+        "message": reply_text,
+        "created_at": now.isoformat(),
+    }
+
+    update_fields = {"updated_at": now}
+    if new_status:
+        update_fields["status"] = new_status
+    elif doc.get("status") == "New":
+        update_fields["status"] = "In Progress"
+
+    db.enquiries.update_one(
+        {"_id": doc["_id"]},
+        {
+            "$push": {"replies": reply_entry},
+            "$set": update_fields,
+        },
+    )
+    updated = db.enquiries.find_one({"_id": doc["_id"]})
+
+    create_notification(
+        db,
+        recipient=customer_recipient(updated["email"]),
+        title=f"Reply from Admin: {updated['product_name']}",
+        message=reply_text,
+        notification_type="admin_reply",
+        related_enquiry_id=str(updated["_id"]),
+        product_name=updated["product_name"],
+        dedupe_key=f"customer:admin_reply:{reply_entry['id']}",
+    )
+
+    email_sent = bool(send_admin_reply_email(updated, reply_text))
+    email_error = None if email_sent else (get_last_email_error() or "Reply email delivery failed.")
+
+    resp = {
+        "message": "Reply sent." if email_sent else "Reply saved, though the email notification could not be sent.",
+        "enquiry": _enquiry_data(updated),
+        "reply": reply_entry,
+        "email_sent": email_sent,
+    }
+    if email_error:
+        resp["email_error"] = email_error
+
+    return jsonify(resp), 200
+
+
+# Customer views their own enquiries
+@bp.route("/api/customer/enquiries", methods=["GET"])
+@customer_required
+def list_customer_enquiries():
+    email = g.customer_claims["email"]
+    docs = get_db().enquiries.find({"email": email}).sort("created_at", -1).limit(50)
+    return jsonify({
+        "enquiries": [_enquiry_data(doc) for doc in docs],
+        "customer_email": email,
     }), 200
+
+
+# Customer sends a follow-up message on their own enquiry
+@bp.route("/api/customer/enquiries/<enquiry_id>/messages", methods=["POST"])
+@customer_required
+def customer_followup_message(enquiry_id):
+    if not is_valid_object_id(enquiry_id):
+        return _error("Enquiry not found.", 404)
+
+    db = get_db()
+    email = g.customer_claims["email"]
+    doc = db.enquiries.find_one({"_id": ObjectId(enquiry_id), "email": email})
+    if doc is None:
+        return _error("Enquiry not found.", 404)
+
+    data = request.get_json(silent=True) or {}
+    msg_text = str(data.get("message", "")).strip()
+    if not msg_text or len(msg_text) > 2000:
+        return _error("Message is required (maximum 2000 characters).", 400)
+
+    now = datetime.now(timezone.utc)
+    entry = {
+        "id": uuid.uuid4().hex,
+        "sender": "customer",
+        "message": msg_text,
+        "created_at": now.isoformat(),
+    }
+
+    db.enquiries.update_one(
+        {"_id": doc["_id"]},
+        {
+            "$push": {"replies": entry},
+            "$set": {"updated_at": now},
+        },
+    )
+    updated = db.enquiries.find_one({"_id": doc["_id"]})
+
+    create_notification(
+        db,
+        recipient=ADMIN_RECIPIENT,
+        title=f"New message from {updated['customer_name']}",
+        message=f"{updated['customer_name']} sent a message about {updated['product_name']}.",
+        notification_type="customer_message",
+        related_enquiry_id=str(updated["_id"]),
+        customer_name=updated["customer_name"],
+        customer_email=updated["email"],
+        product_name=updated["product_name"],
+        enquiry_message=msg_text,
+        dedupe_key=f"admin:customer_message:{entry['id']}",
+    )
+
+    email_sent = bool(send_customer_message_notification_to_admin(updated, msg_text))
+
+    return jsonify({
+        "message": "Message sent.",
+        "enquiry": _enquiry_data(updated),
+        "reply": entry,
+        "email_sent": email_sent,
+    }), 201
 
 
 # Admin deletes an enquiry

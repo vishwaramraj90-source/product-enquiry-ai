@@ -18,6 +18,11 @@ export default function EnquiriesPage() {
   const [error, setError] = useState("");
   const [updatingId, setUpdatingId] = useState("");
   const [selectedEnquiry, setSelectedEnquiry] = useState(null);
+  const [highlightedId, setHighlightedId] = useState("");
+  const [replyText, setReplyText] = useState("");
+  const [replyStatus, setReplyStatus] = useState("");
+  const [sendingReply, setSendingReply] = useState(false);
+  const [replyFeedback, setReplyFeedback] = useState(null);
   const [emailDiag, setEmailDiag] = useState(null);
   const [checkingEmail, setCheckingEmail] = useState(false);
   const [emailDiagError, setEmailDiagError] = useState("");
@@ -28,7 +33,18 @@ export default function EnquiriesPage() {
 
     try {
       const response = await api.get("/admin/enquiries");
-      setEnquiries(response.data.enquiries || []);
+      const list = response.data.enquiries || [];
+      setEnquiries(list);
+
+      const targetId = new URLSearchParams(window.location.search).get("enquiryId");
+      if (targetId) {
+        const match = list.find((item) => item.id === targetId);
+        if (match) {
+          setHighlightedId(targetId);
+          setSelectedEnquiry(match);
+          setReplyFeedback(null);
+        }
+      }
     } catch (err) {
       setError(errorMessage(err, "Unable to load enquiries."));
     } finally {
@@ -75,6 +91,49 @@ export default function EnquiriesPage() {
       setEmailDiagError(errorMessage(err, "Unable to check email configuration."));
     } finally {
       setCheckingEmail(false);
+    }
+  }
+
+  function openEnquiryDetails(item) {
+    setSelectedEnquiry(item);
+    setReplyText("");
+    setReplyStatus("");
+    setReplyFeedback(null);
+  }
+
+  async function submitAdminReply(event) {
+    event.preventDefault();
+    if (!selectedEnquiry || !replyText.trim()) return;
+    setSendingReply(true);
+    setReplyFeedback(null);
+
+    try {
+      const payload = { message: replyText.trim() };
+      if (replyStatus) payload.status = replyStatus;
+      const response = await api.post(
+        `/admin/enquiries/${selectedEnquiry.id}/reply`,
+        payload
+      );
+      const updated = response.data.enquiry;
+      setEnquiries((current) =>
+        current.map((item) => (item.id === updated.id ? updated : item))
+      );
+      setSelectedEnquiry(updated);
+      setReplyText("");
+      setReplyStatus("");
+      setReplyFeedback({
+        ok: Boolean(response.data.email_sent),
+        text: response.data.message || "Reply sent.",
+        detail: response.data.email_error || "",
+      });
+    } catch (err) {
+      setReplyFeedback({
+        ok: false,
+        text: errorMessage(err, "Unable to send reply."),
+        detail: "",
+      });
+    } finally {
+      setSendingReply(false);
     }
   }
 
@@ -320,7 +379,12 @@ export default function EnquiriesPage() {
       ) : (
         <div className="space-y-4">
           {filteredEnquiries.map((item) => (
-            <article key={item.id} className="card space-y-4">
+            <article
+              key={item.id}
+              className={`card space-y-4 ${
+                highlightedId === item.id ? "ring-2 ring-brand" : ""
+              }`}
+            >
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
                   <h2 className="text-lg font-semibold text-slate-900">
@@ -442,7 +506,7 @@ export default function EnquiriesPage() {
 
                 <button
                   type="button"
-                  onClick={() => setSelectedEnquiry(item)}
+                  onClick={() => openEnquiryDetails(item)}
                   className="btn-secondary"
                 >
                   View details
@@ -526,16 +590,98 @@ export default function EnquiriesPage() {
                   {selectedEnquiry.message}
                 </div>
               </div>
+
+              {selectedEnquiry.replies?.length > 0 && (
+                <div>
+                  <p className="mb-1.5 text-xs font-medium text-slate-500">
+                    Conversation history
+                  </p>
+                  <div className="max-h-40 space-y-2 overflow-y-auto rounded-xl bg-slate-50 p-3">
+                    {selectedEnquiry.replies.map((reply) => (
+                      <div
+                        key={reply.id}
+                        className={`rounded-lg px-3 py-2 text-xs ${
+                          reply.sender === "admin"
+                            ? "border border-violet-200 bg-violet-50 text-slate-800"
+                            : "border border-slate-200 bg-white text-slate-800"
+                        }`}
+                      >
+                        <div className="mb-1 flex items-center justify-between text-[11px] font-semibold text-slate-500">
+                          <span>{reply.sender === "admin" ? "Admin reply" : "Customer"}</span>
+                          <span>{formatDate(reply.created_at)}</span>
+                        </div>
+                        <p className="whitespace-pre-wrap">{reply.message}</p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <form onSubmit={submitAdminReply} className="space-y-3 border-t border-slate-100 pt-3">
+                <label htmlFor="admin-reply-input" className="label">
+                  Reply to customer (sends in-app + email notification)
+                </label>
+                <textarea
+                  id="admin-reply-input"
+                  rows={3}
+                  maxLength={2000}
+                  value={replyText}
+                  onChange={(e) => setReplyText(e.target.value)}
+                  placeholder="Write your reply to the customer..."
+                  disabled={sendingReply}
+                  className="input"
+                />
+
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <select
+                    aria-label="Reply status update"
+                    value={replyStatus}
+                    onChange={(e) => setReplyStatus(e.target.value)}
+                    disabled={sendingReply}
+                    className="input max-w-[180px]"
+                  >
+                    <option value="">Keep status ({selectedEnquiry.status})</option>
+                    {statuses
+                      .filter((s) => s !== "All")
+                      .map((s) => (
+                        <option key={s} value={s}>
+                          Set to {s}
+                        </option>
+                      ))}
+                  </select>
+
+                  <button
+                    type="submit"
+                    disabled={sendingReply || !replyText.trim()}
+                    className="btn-primary"
+                  >
+                    {sendingReply ? "Sending..." : "Send Reply"}
+                  </button>
+                </div>
+
+                {replyFeedback && (
+                  <p
+                    className={`rounded-lg border px-3 py-2 text-xs ${
+                      replyFeedback.ok
+                        ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                        : "border-amber-200 bg-amber-50 text-amber-900"
+                    }`}
+                  >
+                    {replyFeedback.text}
+                    {replyFeedback.detail ? ` (${replyFeedback.detail})` : ""}
+                  </p>
+                )}
+              </form>
             </div>
 
-            <div className="mt-6 flex justify-end gap-3">
+            <div className="mt-5 flex justify-end gap-3 border-t border-slate-100 pt-4">
               <a
                 href={`mailto:${selectedEnquiry.email}?subject=${encodeURIComponent(
                   `Re: Your enquiry about ${selectedEnquiry.product_name}`
                 )}`}
-                className="btn-primary"
+                className="btn-secondary"
               >
-                Reply via Email
+                Open Mail Client
               </a>
               <button
                 type="button"

@@ -1,5 +1,6 @@
 
 import os
+from urllib.parse import urlparse
 from dotenv import load_dotenv
 
 # Get the backend directory
@@ -29,6 +30,25 @@ PRODUCT_CATEGORIES = [
 
 def _int_env(name, default):
     return int(os.getenv(name, str(default)))
+
+
+def _parse_cloudinary_url(raw_url):
+    """Extract (cloud_name, api_key, api_secret) from a CLOUDINARY_URL string."""
+    if not raw_url:
+        return "", "", ""
+    parsed = urlparse(raw_url.strip())
+    if parsed.scheme != "cloudinary":
+        return "", "", ""
+    return (
+        (parsed.hostname or "").strip(),
+        (parsed.username or "").strip(),
+        (parsed.password or "").strip(),
+    )
+
+
+_cld_url_cloud, _cld_url_key, _cld_url_secret = _parse_cloudinary_url(
+    os.getenv("CLOUDINARY_URL", "")
+)
 
 
 class Config:
@@ -66,33 +86,46 @@ class Config:
 
     # Gemini AI
     GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
+    GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
+
+    # Cloudinary image storage
+    CLOUDINARY_CLOUD_NAME = os.getenv("CLOUDINARY_CLOUD_NAME", "").strip() or _cld_url_cloud
+    CLOUDINARY_API_KEY = os.getenv("CLOUDINARY_API_KEY", "").strip() or _cld_url_key
+    CLOUDINARY_API_SECRET = os.getenv("CLOUDINARY_API_SECRET", "").strip() or _cld_url_secret
+    CLOUDINARY_FOLDER = os.getenv("CLOUDINARY_FOLDER", "product-enquiry-ai").strip()
 
     # Email Notification (Gmail SMTP)
     MAIL_SERVER = os.getenv(
         "MAIL_SERVER",
         "smtp.gmail.com"
-    )
+    ).strip()
 
     MAIL_PORT = _int_env("MAIL_PORT", 587)
 
     MAIL_USE_TLS = (
         os.getenv("MAIL_USE_TLS", "True").lower() == "true"
     )
+    MAIL_USE_SSL = (
+        os.getenv("MAIL_USE_SSL", "False").lower() == "true"
+    )
+    MAIL_TIMEOUT = _int_env("MAIL_TIMEOUT", 10)
 
-    MAIL_USERNAME = os.getenv("MAIL_USERNAME", "")
+    MAIL_USERNAME = os.getenv("MAIL_USERNAME", "").strip()
     MAIL_PASSWORD = os.getenv("MAIL_PASSWORD", "")
-    ADMIN_EMAIL = os.getenv("ADMIN_EMAIL", "")
+    MAIL_FROM = os.getenv("MAIL_FROM", "").strip()
+    ADMIN_EMAIL = os.getenv("ADMIN_EMAIL", "").strip()
 
     # Frontend CORS
     CORS_ORIGINS = [
-        origin.strip()
+        origin.strip().rstrip("/")
         for origin in os.getenv(
             "CORS_ORIGINS",
             "http://localhost:5173"
         ).split(",")
+        if origin.strip()
     ]
 
-    # Image uploads
+    # Image uploads (local fallback when Cloudinary is not configured)
     UPLOAD_FOLDER = os.getenv(
         "UPLOAD_FOLDER",
         os.path.join(BASE_DIR, "uploads")

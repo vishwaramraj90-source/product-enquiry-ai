@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Navigate, useLocation, useNavigate } from "react-router-dom";
+import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../../auth/AuthContext";
 import { errorMessage } from "../../lib/api";
 import Alert from "../../components/Alert";
@@ -56,6 +56,12 @@ export default function LoginPage() {
             {submitting ? "Signing in…" : "Sign in"}
           </button>
         </form>
+
+        <div className="mt-6 border-t border-slate-100 pt-4 text-center">
+          <Link to="/" className="text-sm font-medium text-brand hover:underline">
+            ← Back to storefront
+          </Link>
+        </div>
       </div>
     </main>
   );

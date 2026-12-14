@@ -23,21 +23,12 @@ def create_app(config_class=Config, mongo_client=None):
     )
 
     # Enable CORS
+    cors_origins = app.config["CORS_ORIGINS"]
     CORS(
         app,
         resources={
-            r"/api/*": {
-                "origins": app.config["CORS_ORIGINS"]
-            }
-        },
-    )
-
-    CORS(
-        app,
-        resources={
-            r"/uploads/*": {
-                "origins": app.config["CORS_ORIGINS"]
-            }
+            r"/api/*": {"origins": cors_origins},
+            r"/uploads/*": {"origins": cors_origins},
         },
     )
 

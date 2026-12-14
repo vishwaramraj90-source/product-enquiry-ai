@@ -10,6 +10,8 @@ vi.mock("../lib/api", () => ({
     post: vi.fn(),
   },
   errorMessage: vi.fn(),
+  formatPrice: vi.fn((value) => `₹${value}`),
+  getImageUrl: vi.fn((url) => url || ""),
 }));
 
 describe("Chatbot Component", () => {
@@ -133,5 +135,42 @@ describe("Chatbot Component", () => {
         "Sorry, something went wrong. Please try again."
       )
     ).toBeInTheDocument();
+  });
+
+  it("renders recommended product image and triggers enquiry selection", async () => {
+    const user = userEvent.setup();
+    const onSelectProduct = vi.fn();
+    const recommendedProduct = {
+      id: "mouse-1",
+      name: "Wireless Mouse",
+      category: "Electronics",
+      description: "Ergonomic wireless mouse",
+      price: 899,
+      availability: "In stock",
+      image_url:
+        "https://res.cloudinary.com/hjz7hkxj/image/upload/v1797080326/0b2fe0d961ee4b9e816199dfa227a9ac.png",
+    };
+
+    api.post.mockResolvedValue({
+      data: {
+        reply: "Check out our Wireless Mouse.",
+        products: [recommendedProduct],
+      },
+    });
+
+    render(<Chatbot onSelectProduct={onSelectProduct} />);
+
+    await user.click(screen.getByRole("button", { name: "Open chatbot" }));
+    await user.type(
+      screen.getByPlaceholderText("Ask about our products..."),
+      "Need a mouse"
+    );
+    await user.click(screen.getByRole("button", { name: "Send" }));
+
+    const img = await screen.findByRole("img", { name: "Wireless Mouse" });
+    expect(img).toHaveAttribute("src", recommendedProduct.image_url);
+
+    await user.click(screen.getByRole("button", { name: "Send Enquiry" }));
+    expect(onSelectProduct).toHaveBeenCalledWith(recommendedProduct);
   });
 });

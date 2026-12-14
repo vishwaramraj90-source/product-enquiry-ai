@@ -23,6 +23,13 @@ class TestConfig(Config):
     ADMIN_PASSWORD_HASH = generate_password_hash(TEST_PASSWORD)
     LOW_STOCK_THRESHOLD = 5
     MAX_UPLOAD_MB = 1
+    CLOUDINARY_CLOUD_NAME = ""
+    CLOUDINARY_API_KEY = ""
+    CLOUDINARY_API_SECRET = ""
+    MAIL_USERNAME = ""
+    MAIL_PASSWORD = ""
+    ADMIN_EMAIL = ""
+    GEMINI_API_KEY = ""
 
 
 @pytest.fixture

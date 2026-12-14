@@ -1,16 +1,25 @@
-
 import { useEffect, useRef, useState } from "react";
-import { api, errorMessage, formatPrice, getImageUrl } from "../lib/api";
+import { api, errorMessage, formatPrice } from "../lib/api";
+import ProductImage from "./ProductImage";
 
-export default function Chatbot({ onSelectProduct }) {
-  const [isOpen, setIsOpen] = useState(false);
+export default function Chatbot({ onSelectProduct, open: controlledOpen, onOpenChange }) {
+  const [internalOpen, setInternalOpen] = useState(false);
+  const isControlled = controlledOpen !== undefined;
+  const isOpen = isControlled ? controlledOpen : internalOpen;
+
+  const setIsOpen = (next) => {
+    const value = typeof next === "function" ? next(isOpen) : next;
+    if (!isControlled) setInternalOpen(value);
+    if (onOpenChange) onOpenChange(value);
+  };
+
   const [message, setMessage] = useState("");
   const [loading, setLoading] = useState(false);
 
   const [messages, setMessages] = useState([
     {
       role: "assistant",
-      text: "Hello! 👋 I'm your Product Enquiry AI assistant. Ask me about products, prices, availability or recommendations!",
+      text: "Hello! I'm your Product Enquiry AI assistant. Ask me about products, prices, availability or recommendations!",
       products: [],
     },
   ]);
@@ -76,11 +85,13 @@ export default function Chatbot({ onSelectProduct }) {
     <>
       {isOpen && (
         <div className="fixed bottom-24 right-4 z-40 flex h-[min(600px,calc(100vh-8rem))] w-[calc(100vw-2rem)] max-w-sm flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl sm:right-6">
-
           {/* Header */}
           <div className="flex items-center justify-between bg-navy px-5 py-4 text-white">
             <div>
-              <h3 className="font-bold">🤖 Product Enquiry AI</h3>
+              <h3 className="flex items-center gap-2 font-bold">
+                <span aria-hidden="true">🤖</span>
+                <span>Product Enquiry AI</span>
+              </h3>
               <p className="mt-1 text-xs text-slate-300">
                 <span className="mr-1 inline-block h-2 w-2 rounded-full bg-green-400" />
                 Powered by Gemini AI
@@ -126,18 +137,12 @@ export default function Chatbot({ onSelectProduct }) {
                           key={product.id}
                           className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm"
                         >
-                          <div className="flex h-36 items-center justify-center bg-slate-100">
-                            {product.image_url ? (
-                              <img
-                                src={getImageUrl(product.image_url)}
-                                alt={product.name}
-                                className="h-full w-full object-contain"
-                              />
-                            ) : (
-                              <span className="text-sm text-slate-400">
-                                No image available
-                              </span>
-                            )}
+                          <div className="flex h-36 items-center justify-center bg-slate-100 p-2">
+                            <ProductImage
+                              src={product.image_url}
+                              alt={product.name}
+                              className="h-full w-full object-contain"
+                            />
                           </div>
 
                           <div className="p-3">
@@ -149,7 +154,7 @@ export default function Chatbot({ onSelectProduct }) {
                               {product.name}
                             </h4>
 
-                            <p className="mt-1 text-sm text-slate-500">
+                            <p className="mt-1 line-clamp-2 text-sm text-slate-500">
                               {product.description}
                             </p>
 
@@ -178,7 +183,9 @@ export default function Chatbot({ onSelectProduct }) {
                               }
                               className="mt-3 w-full rounded-lg bg-brand px-4 py-2.5 text-sm font-semibold text-white transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
                             >
-                              Send Enquiry
+                              {product.availability === "In stock"
+                                ? "Send Enquiry"
+                                : "Out of Stock"}
                             </button>
                           </div>
                         </div>
@@ -190,8 +197,9 @@ export default function Chatbot({ onSelectProduct }) {
 
             {loading && (
               <div className="flex justify-start">
-                <div className="rounded-xl border bg-white px-4 py-3 text-sm text-slate-500">
-                  🤖 Finding the best products...
+                <div className="flex items-center gap-2 rounded-xl border bg-white px-4 py-3 text-sm text-slate-500">
+                  <span aria-hidden="true">🤖</span>
+                  <span>Thinking...</span>
                 </div>
               </div>
             )}

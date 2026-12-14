@@ -53,7 +53,14 @@ export default function AdminLayout() {
         ))}
       </ul>
 
-      <div className="p-4">
+      <div className="space-y-2 p-4">
+        <NavLink
+          to="/"
+          onClick={() => setOpen(false)}
+          className="block w-full rounded-lg border border-white/15 px-3 py-2 text-center text-sm font-medium text-slate-200 transition hover:bg-white/10"
+        >
+          View storefront
+        </NavLink>
         <button
           type="button"
           onClick={handleLogout}

@@ -163,3 +163,205 @@ def test_dashboard_stats(client, auth_headers, product_form):
     assert stats["total_stock"] == 14
     assert stats["low_stock_count"] == 1
     assert stats["low_stock_products"][0]["name"] == "Cable"
+
+
+def test_cloudinary_upload_used_when_configured(app, client, auth_headers, product_form, monkeypatch):
+    app.config["CLOUDINARY_CLOUD_NAME"] = "demo"
+    app.config["CLOUDINARY_API_KEY"] = "key123"
+    app.config["CLOUDINARY_API_SECRET"] = "secret456"
+
+    uploaded_urls = []
+    destroyed_ids = []
+
+    class FakeResp:
+        ok = True
+        status_code = 200
+
+        def __init__(self, data):
+            self._data = data
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self._data
+
+    def fake_post(url, data=None, files=None, timeout=None):
+        if url.endswith("/image/upload"):
+            secure = "https://res.cloudinary.com/demo/image/upload/v1/product.png"
+            uploaded_urls.append(secure)
+            return FakeResp({"secure_url": secure, "public_id": "product-enquiry-ai/abc"})
+        if url.endswith("/image/destroy"):
+            destroyed_ids.append(data["public_id"])
+            return FakeResp({"result": "ok"})
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    monkeypatch.setattr("app.uploads.requests.post", fake_post)
+
+    res = _create(client, auth_headers, product_form)
+    assert res.status_code == 201
+    product = res.get_json()["product"]
+    assert product["image_url"] == "https://res.cloudinary.com/demo/image/upload/v1/product.png"
+    assert len(uploaded_urls) == 1
+
+    # Editing text fields preserves the Cloudinary URL
+    edit_res = client.put(
+        f"/api/admin/products/{product['id']}",
+        data={"price": "1999"},
+        headers=auth_headers,
+        content_type="multipart/form-data",
+    )
+    assert edit_res.status_code == 200
+    assert edit_res.get_json()["product"]["image_url"] == product["image_url"]
+
+    # Deleting removes the Cloudinary asset
+    del_res = client.delete(f"/api/admin/products/{product['id']}", headers=auth_headers)
+    assert del_res.status_code == 200
+    assert destroyed_ids == ["product-enquiry-ai/abc"]
+
+
+def test_create_and_edit_product_with_image_url(client, auth_headers, product_form):
+    data = dict(product_form, image_url="https://res.cloudinary.com/demo/image/upload/v1/mouse.png")
+    res = client.post("/api/admin/products", data=data, headers=auth_headers, content_type="multipart/form-data")
+    assert res.status_code == 201
+    product = res.get_json()["product"]
+    assert product["image_url"] == "https://res.cloudinary.com/demo/image/upload/v1/mouse.png"
+
+    edit = client.put(
+        f"/api/admin/products/{product['id']}",
+        data={"image_url": "https://res.cloudinary.com/demo/image/upload/v2/mouse.png"},
+        headers=auth_headers,
+        content_type="multipart/form-data",
+    )
+    assert edit.status_code == 200
+    assert edit.get_json()["product"]["image_url"] == "https://res.cloudinary.com/demo/image/upload/v2/mouse.png"
+
+
+def test_cloudinary_replace_removes_old_asset_and_skips_shared_asset(
+    app, client, auth_headers, product_form, monkeypatch
+):
+    app.config["CLOUDINARY_CLOUD_NAME"] = "demo"
+    app.config["CLOUDINARY_API_KEY"] = "key123"
+    app.config["CLOUDINARY_API_SECRET"] = "secret456"
+
+    counter = {"n": 0}
+    destroyed = []
+
+    class FakeResp:
+        ok = True
+        status_code = 200
+
+        def __init__(self, data):
+            self._data = data
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self._data
+
+    def fake_post(url, data=None, files=None, timeout=None):
+        if url.endswith("/image/upload"):
+            counter["n"] += 1
+            idx = counter["n"]
+            return FakeResp({
+                "secure_url": f"https://res.cloudinary.com/demo/image/upload/v{idx}/img{idx}.png",
+                "public_id": f"product-enquiry-ai/img{idx}",
+            })
+        if url.endswith("/image/destroy"):
+            destroyed.append(data["public_id"])
+            return FakeResp({"result": "ok"})
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    monkeypatch.setattr("app.uploads.requests.post", fake_post)
+
+    p1 = _create(client, auth_headers, product_form).get_json()["product"]
+
+    # Replace image on p1 -> img1 should be destroyed, img2 should be stored
+    rep = client.put(
+        f"/api/admin/products/{p1['id']}",
+        data=_image("replacement.webp", WEBP_BYTES),
+        headers=auth_headers,
+        content_type="multipart/form-data",
+    )
+    assert rep.status_code == 200
+    assert rep.get_json()["product"]["image_url"] == "https://res.cloudinary.com/demo/image/upload/v2/img2.png"
+    assert destroyed == ["product-enquiry-ai/img1"]
+
+    # Simulate another product sharing img2 public_id; deleting p1 must NOT destroy img2
+    from app.db import get_db
+    with app.app_context():
+        get_db().products.insert_one({
+            "name": "Duplicate Ref",
+            "category": "Electronics",
+            "price": 100.0,
+            "stock": 1,
+            "image_url": "https://res.cloudinary.com/demo/image/upload/v2/img2.png",
+            "cloudinary_public_id": "product-enquiry-ai/img2",
+        })
+
+    del_res = client.delete(f"/api/admin/products/{p1['id']}", headers=auth_headers)
+    assert del_res.status_code == 200
+    assert destroyed == ["product-enquiry-ai/img1"]
+
+
+def test_missing_local_file_returns_none_image_url(app, client):
+    from app.db import get_db
+    with app.app_context():
+        get_db().products.insert_one({
+            "name": "Kettle",
+            "description": "Electric kettle",
+            "category": "Home & Kitchen",
+            "price": 1499.0,
+            "stock": 5,
+            "image_url": None,
+            "image_filename": "does-not-exist-on-disk.jpg",
+        })
+
+    products = client.get("/api/products").get_json()["products"]
+    assert len(products) == 1
+    assert products[0]["image_url"] is None
+
+
+def test_sync_script_dry_run_and_preserves_existing_urls(app, upload_dir, monkeypatch):
+    from app.db import get_db
+    from scripts.sync_product_images import sync_images
+    import os
+
+    app.config["CLOUDINARY_CLOUD_NAME"] = "demo"
+    app.config["CLOUDINARY_API_KEY"] = "key123"
+    app.config["CLOUDINARY_API_SECRET"] = "secret456"
+
+    local_file = os.path.join(upload_dir, "local.png")
+    with open(local_file, "wb") as fh:
+        fh.write(PNG_BYTES)
+
+    monkeypatch.setattr(
+        "scripts.sync_product_images.upload_to_cloudinary",
+        lambda fs, ext: ("https://res.cloudinary.com/demo/image/upload/v9/local.png", "product-enquiry-ai/local"),
+    )
+
+    with app.app_context():
+        db = get_db()
+        existing_url = "https://res.cloudinary.com/hjz7hkxj/image/upload/v1797080326/0b2fe0d961ee4b9e816199dfa227a9ac.png"
+        db.products.insert_many([
+            {"name": "Wireless Mouse", "image_url": existing_url, "image_filename": None},
+            {"name": "Recoverable Item", "image_url": None, "image_filename": "local.png"},
+            {"name": "Lost Item", "image_url": None, "image_filename": "missing.jpg"},
+        ])
+
+        # Dry run must not modify database
+        dry = sync_images(db, upload_dir, apply=False)
+        assert dry["preserved"] == 1
+        assert dry["would_update"] == 1
+        assert dry["missing_unrecovered"] == 1
+        assert db.products.find_one({"name": "Recoverable Item"})["image_url"] is None
+
+        # Apply must update only recoverable item and preserve Wireless Mouse
+        applied = sync_images(db, upload_dir, apply=True)
+        assert applied["preserved"] == 1
+        assert applied["updated"] == 1
+        assert applied["missing_unrecovered"] == 1
+        assert db.products.find_one({"name": "Wireless Mouse"})["image_url"] == existing_url
+        assert db.products.find_one({"name": "Recoverable Item"})["image_url"] == "https://res.cloudinary.com/demo/image/upload/v9/local.png"
+        assert db.products.find_one({"name": "Lost Item"})["image_url"] is None

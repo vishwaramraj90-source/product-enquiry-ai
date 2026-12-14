@@ -1,10 +1,20 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { api, errorMessage, getImageUrl } from "../../lib/api";
+import { api, errorMessage } from "../../lib/api";
 import { ALLOWED_IMAGE_TYPES, CATEGORIES, MAX_IMAGE_MB } from "../../lib/constants";
 import Alert from "../../components/Alert";
+import ProductImage from "../../components/ProductImage";
 
-const EMPTY = { name: "", description: "", category: "", price: "", stock: "" };
+const EMPTY = { name: "", description: "", category: "", price: "", stock: "", image_url: "" };
+
+function isValidHttpUrl(raw) {
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
 
 // Mirrors the backend rules so most mistakes are caught before upload. The server still validates everything.
 function validate(values, { isEdit, imageFile }) {
@@ -14,10 +24,23 @@ function validate(values, { isEdit, imageFile }) {
   if (values.description.length > 1000) errors.description = "Description must be at most 1000 characters.";
   if (!CATEGORIES.includes(values.category)) errors.category = "Choose a category.";
   const price = Number(values.price);
-  if (values.price === "" || Number.isNaN(price) || price <= 0) errors.price = "Enter a price greater than 0.";
-  else if (!/^\d+(\.\d{1,2})?$/.test(values.price.trim())) errors.price = "Use up to 2 decimal places.";
-  if (!/^\d+$/.test(String(values.stock).trim())) errors.stock = "Stock must be a whole number, 0 or more.";
-  if (!isEdit && !imageFile) errors.image = "Please choose an image.";
+  if (values.price === "" || Number.isNaN(price) || price <= 0 || price > 10000000) {
+    errors.price = "Enter a price between 0.01 and 1,00,00,000.";
+  } else if (!/^\d+(\.\d{1,2})?$/.test(values.price.trim())) {
+    errors.price = "Use up to 2 decimal places.";
+  }
+  const stockStr = String(values.stock).trim();
+  if (!/^\d+$/.test(stockStr) || Number(stockStr) > 1000000) {
+    errors.stock = "Stock must be a whole number between 0 and 10,00,000.";
+  }
+
+  const trimmedUrl = values.image_url.trim();
+  if (!isEdit && !imageFile && !trimmedUrl) {
+    errors.image = "Please choose an image file or provide an image URL.";
+  }
+  if (!imageFile && trimmedUrl && !isValidHttpUrl(trimmedUrl)) {
+    errors.image_url = "Enter a valid URL starting with http:// or https://.";
+  }
   if (imageFile) {
     if (!ALLOWED_IMAGE_TYPES.includes(imageFile.type)) errors.image = "Only JPG, JPEG, PNG and WEBP images are allowed.";
     else if (imageFile.size > MAX_IMAGE_MB * 1024 * 1024) errors.image = `Image must be ${MAX_IMAGE_MB} MB or smaller.`;
@@ -40,6 +63,7 @@ export default function ProductFormPage() {
   const isEdit = Boolean(id);
   const navigate = useNavigate();
 
+  const fileInputRef = useRef(null);
   const [values, setValues] = useState(EMPTY);
   const [imageFile, setImageFile] = useState(null);
   const [currentImageUrl, setCurrentImageUrl] = useState("");
@@ -59,12 +83,14 @@ export default function ProductFormPage() {
         const { data } = await api.get(`/admin/products/${id}`);
         if (cancelled) return;
         const p = data.product;
+        const externalUrl = p.image_url && /^https?:\/\//i.test(p.image_url) ? p.image_url : "";
         setValues({
           name: p.name,
           description: p.description || "",
           category: p.category,
           price: String(p.price),
           stock: String(p.stock),
+          image_url: externalUrl,
         });
         setCurrentImageUrl(p.image_url || "");
       } catch (err) {
@@ -87,7 +113,12 @@ export default function ProductFormPage() {
   function handleImageChange(event) {
     const file = event.target.files?.[0] || null;
     setImageFile(file);
-    setFieldErrors((e) => ({ ...e, image: undefined }));
+    setFieldErrors((e) => ({ ...e, image: undefined, image_url: undefined }));
+  }
+
+  function clearSelectedFile() {
+    setImageFile(null);
+    if (fileInputRef.current) fileInputRef.current.value = "";
   }
 
   async function handleSubmit(event) {
@@ -103,7 +134,11 @@ export default function ProductFormPage() {
     body.append("category", values.category);
     body.append("price", values.price.trim());
     body.append("stock", String(values.stock).trim());
-    if (imageFile) body.append("image", imageFile);
+    if (imageFile) {
+      body.append("image", imageFile);
+    } else if (values.image_url.trim()) {
+      body.append("image_url", values.image_url.trim());
+    }
 
     setSubmitting(true);
     try {
@@ -129,7 +164,7 @@ export default function ProductFormPage() {
     return <p className="text-sm text-slate-500">Loading product…</p>;
   }
 
-  const shownImage = previewUrl || getImageUrl(currentImageUrl);
+  const shownUrl = !previewUrl && (values.image_url.trim() || currentImageUrl);
 
   return (
     <div className="mx-auto max-w-3xl space-y-6">
@@ -169,18 +204,54 @@ export default function ProductFormPage() {
             <input id="stock" name="stock" inputMode="numeric" className="input" value={values.stock} onChange={updateField} disabled={submitting} />
           </Field>
 
-          <Field id="image" label={isEdit ? "Replace image (optional)" : "Product image"} error={fieldErrors.image}>
-            <input id="image" type="file" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" onChange={handleImageChange} disabled={submitting} className="block w-full text-sm text-slate-600 file:mr-3 file:rounded-lg file:border-0 file:bg-violet-50 file:px-3 file:py-2 file:font-semibold file:text-brand hover:file:bg-violet-100" />
+          <Field id="image" label={isEdit ? "Replace image file (optional)" : "Product image"} error={fieldErrors.image}>
+            <input ref={fileInputRef} id="image" type="file" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" onChange={handleImageChange} disabled={submitting} className="block w-full text-sm text-slate-600 file:mr-3 file:rounded-lg file:border-0 file:bg-violet-50 file:px-3 file:py-2 file:font-semibold file:text-brand hover:file:bg-violet-100" />
             <p className="mt-1 text-xs text-slate-500">JPG, PNG or WEBP, up to {MAX_IMAGE_MB} MB.</p>
           </Field>
+
+          <div className="sm:col-span-2">
+            <Field id="image_url" label="Or image URL (Cloudinary / HTTPS, optional if uploading a file)" error={fieldErrors.image_url}>
+              <input
+                id="image_url"
+                name="image_url"
+                type="url"
+                placeholder="https://res.cloudinary.com/..."
+                className="input"
+                value={values.image_url}
+                onChange={updateField}
+                disabled={submitting || Boolean(imageFile)}
+              />
+            </Field>
+          </div>
         </div>
 
-        {shownImage && (
+        {(previewUrl || shownUrl) ? (
           <div className="flex items-center gap-4">
-            <img src={shownImage} alt="Product preview" className="h-24 w-24 rounded-lg object-cover ring-1 ring-slate-200" />
-            <p className="text-sm text-slate-500">{previewUrl ? "New image (not saved yet)" : "Current image"}</p>
+            <div className="h-24 w-24 overflow-hidden rounded-lg bg-slate-100 ring-1 ring-slate-200">
+              {previewUrl ? (
+                <img src={previewUrl} alt="Product preview" className="h-full w-full object-contain" />
+              ) : (
+                <ProductImage src={shownUrl} alt="Product preview" className="h-full w-full object-contain" />
+              )}
+            </div>
+            <div className="space-y-1">
+              <p className="text-sm text-slate-500">{previewUrl ? "New image (not saved yet)" : "Current image"}</p>
+              {previewUrl && (
+                <button
+                  type="button"
+                  onClick={clearSelectedFile}
+                  className="text-xs font-semibold text-red-600 hover:underline"
+                >
+                  Remove selected file
+                </button>
+              )}
+            </div>
           </div>
-        )}
+        ) : isEdit ? (
+          <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+            This product does not currently have an active image. Upload an image file or enter a valid Cloudinary URL above.
+          </div>
+        ) : null}
 
         <div className="flex flex-col-reverse gap-3 border-t border-slate-100 pt-5 sm:flex-row sm:justify-end">
           <Link to="/admin/products" className="btn-secondary">Cancel</Link>

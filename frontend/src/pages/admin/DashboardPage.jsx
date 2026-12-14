@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, errorMessage } from "../../lib/api";
 import Alert from "../../components/Alert";
+import ProductImage from "../../components/ProductImage";
 
 function StatCard({ label, value, tone = "text-slate-900" }) {
   return (
@@ -156,7 +157,19 @@ export default function DashboardPage() {
                     {stats.low_stock_products.map((p) => (
                       <tr key={p.id}>
                         <td className="px-4 py-3 font-medium text-slate-900">
-                          {p.name}
+                          <div className="flex items-center gap-3">
+                            {p.image_url && (
+                              <div className="h-9 w-9 shrink-0 overflow-hidden rounded-md bg-slate-100 ring-1 ring-slate-200">
+                                <ProductImage
+                                  src={p.image_url}
+                                  alt={p.name}
+                                  className="h-full w-full object-contain"
+                                  fallbackText=""
+                                />
+                              </div>
+                            )}
+                            <span>{p.name}</span>
+                          </div>
                         </td>
                         <td className="px-4 py-3 text-slate-600">
                           {p.category}

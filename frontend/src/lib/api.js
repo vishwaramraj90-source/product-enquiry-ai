@@ -9,12 +9,17 @@ export const api = axios.create({
 });
 
 export function getImageUrl(url) {
-  if (!url || !url.startsWith("/")) return url;
+  const value = String(url || "").trim();
+  if (!value) return "";
+  if (!value.startsWith("/")) return value;
 
   const backendUrl = import.meta.env.VITE_API_BASE_URL;
-  return backendUrl
-    ? `${new URL(backendUrl).origin}${url}`
-    : url;
+  if (!backendUrl) return value;
+  try {
+    return `${new URL(backendUrl).origin}${value}`;
+  } catch {
+    return value;
+  }
 }
 
 api.interceptors.request.use((config) => {

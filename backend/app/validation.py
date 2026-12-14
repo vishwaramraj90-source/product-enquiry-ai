@@ -1,13 +1,28 @@
 import re
 from decimal import Decimal, InvalidOperation
+from urllib.parse import urlparse
 
 from flask import current_app
 
 NAME_MIN, NAME_MAX = 2, 120
 DESCRIPTION_MAX = 1000
+IMAGE_URL_MAX = 2048
 PRICE_MAX = Decimal("10000000")
 STOCK_MAX = 1000000
 OBJECT_ID_RE = re.compile(r"^[0-9a-fA-F]{24}$")
+
+
+def clean_image_url(raw_url):
+    """Validate an external image URL (http/https). Returns cleaned URL or None if empty."""
+    url = str(raw_url or "").strip()
+    if not url:
+        return None
+    if len(url) > IMAGE_URL_MAX:
+        raise ValidationError({"image_url": f"Image URL must be at most {IMAGE_URL_MAX} characters."})
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValidationError({"image_url": "Enter a valid image URL starting with http:// or https://."})
+    return url
 
 
 class ValidationError(Exception):

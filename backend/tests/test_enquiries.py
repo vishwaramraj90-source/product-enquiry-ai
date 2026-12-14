@@ -35,10 +35,14 @@ def _enquiry_data(product_id):
     }
 
 
-def _silence_email(monkeypatch):
+def _silence_email(monkeypatch, admin_ok=True, customer_ok=True):
     monkeypatch.setattr(
         "app.enquiries.send_new_enquiry_notification",
-        lambda doc: None,
+        lambda doc: admin_ok,
+    )
+    monkeypatch.setattr(
+        "app.enquiries.send_customer_enquiry_confirmation",
+        lambda doc: customer_ok,
     )
 
 
@@ -194,10 +198,15 @@ def test_email_notification_sent_once_for_new_enquiry(
     client, auth_headers, monkeypatch
 ):
     calls = []
+    customer_calls = []
 
     monkeypatch.setattr(
         "app.enquiries.send_new_enquiry_notification",
-        lambda doc: calls.append(doc.copy()),
+        lambda doc: calls.append(doc.copy()) or True,
+    )
+    monkeypatch.setattr(
+        "app.enquiries.send_customer_enquiry_confirmation",
+        lambda doc: customer_calls.append(doc.copy()) or True,
     )
 
     product_id = _create_product(client, auth_headers)
@@ -207,5 +216,39 @@ def test_email_notification_sent_once_for_new_enquiry(
     second = client.post("/api/enquiries", json=data)
 
     assert first.status_code == 201
+    assert first.get_json()["email_sent"] is True
     assert second.status_code == 409
     assert len(calls) == 1
+    assert len(customer_calls) == 1
+
+
+def test_enquiry_is_saved_and_warns_when_email_fails(
+    client, auth_headers, monkeypatch
+):
+    _silence_email(monkeypatch, admin_ok=False, customer_ok=False)
+    product_id = _create_product(client, auth_headers)
+
+    response = client.post("/api/enquiries", json=_enquiry_data(product_id))
+    assert response.status_code == 201
+    body = response.get_json()
+    assert body["email_sent"] is False
+    assert body["admin_email_sent"] is False
+    assert "could not be sent" in body["message"].lower()
+
+    admin_list = client.get("/api/admin/enquiries", headers=auth_headers).get_json()["enquiries"]
+    assert len(admin_list) == 1
+    assert admin_list[0]["email_status"]["admin_notified"] is False
+
+
+def test_admin_can_get_and_delete_enquiry(client, auth_headers, monkeypatch):
+    _silence_email(monkeypatch)
+    product_id = _create_product(client, auth_headers)
+    created = client.post("/api/enquiries", json=_enquiry_data(product_id)).get_json()["enquiry"]
+
+    detail = client.get(f"/api/admin/enquiries/{created['id']}", headers=auth_headers)
+    assert detail.status_code == 200
+    assert detail.get_json()["enquiry"]["email"] == "testcustomer@gmail.com"
+
+    deleted = client.delete(f"/api/admin/enquiries/{created['id']}", headers=auth_headers)
+    assert deleted.status_code == 200
+    assert client.get(f"/api/admin/enquiries/{created['id']}", headers=auth_headers).status_code == 404

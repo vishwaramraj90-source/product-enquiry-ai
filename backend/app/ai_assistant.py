@@ -5,7 +5,7 @@ from flask import Blueprint, current_app, jsonify, request
 from google import genai
 
 from .db import get_db
-from .uploads import image_url
+from .uploads import resolve_image_url
 
 bp = Blueprint("ai_assistant", __name__)
 
@@ -38,6 +38,7 @@ def chat():
                     "category": 1,
                     "price": 1,
                     "stock": 1,
+                    "image_url": 1,
                     "image_filename": 1
                 }
             ).limit(100)
@@ -93,7 +94,7 @@ Provide a helpful answer using only the available products.
         client = genai.Client(api_key=api_key)
 
         response = client.models.generate_content(
-            model="gemini-3.5-flash-lite",
+            model=current_app.config.get("GEMINI_MODEL", "gemini-3.5-flash-lite"),
             contents=prompt
         )
 
@@ -119,9 +120,7 @@ Provide a helpful answer using only the available products.
                     "description": product.get("description", ""),
                     "category": product.get("category", ""),
                     "price": product.get("price", 0),
-                    "image_url": image_url(
-                        product.get("image_filename")
-                    ),
+                    "image_url": resolve_image_url(product),
                     "availability": (
                         "In stock"
                         if product.get("stock", 0) > 0

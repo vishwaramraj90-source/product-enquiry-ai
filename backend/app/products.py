@@ -8,8 +8,19 @@ from flask import Blueprint, current_app, jsonify, request, send_from_directory
 
 from .auth import admin_required
 from .db import get_db
-from .uploads import delete_image, image_url, save_image, validate_image_upload
-from .validation import ValidationError, clean_product_fields, is_valid_object_id
+from .uploads import (
+    ImageUploadError,
+    cleanup_image,
+    resolve_image_url,
+    store_image,
+    validate_image_upload,
+)
+from .validation import (
+    ValidationError,
+    clean_image_url,
+    clean_product_fields,
+    is_valid_object_id,
+)
 
 bp = Blueprint("products", __name__)
 
@@ -32,10 +43,14 @@ def _filters_from_request():
     query = {}
 
     if search:
-        query["name"] = {
+        pattern = {
             "$regex": re.escape(search[:100]),
-            "$options": "i"
+            "$options": "i",
         }
+        query["$or"] = [
+            {"name": pattern},
+            {"description": pattern},
+        ]
 
     if category:
         query["category"] = category[:60]
@@ -51,9 +66,7 @@ def _public_product(doc):
         "description": doc.get("description", ""),
         "category": doc["category"],
         "price": doc["price"],
-        "image_url": doc.get("image_url") or image_url(
-            doc.get("image_filename")
-        ),
+        "image_url": resolve_image_url(doc),
     }
 
 
@@ -76,6 +89,29 @@ def _error(message, status, errors=None):
         body["errors"] = errors
 
     return jsonify(body), status
+
+
+def _cleanup_unused_image(db, exclude_id, filename=None, public_id=None):
+    """Delete an old local or Cloudinary asset only if no other product uses it."""
+    safe_filename = None
+    if filename:
+        still_used = db.products.count_documents({
+            "_id": {"$ne": exclude_id},
+            "image_filename": filename,
+        })
+        if still_used == 0:
+            safe_filename = filename
+
+    safe_public_id = None
+    if public_id:
+        still_used = db.products.count_documents({
+            "_id": {"$ne": exclude_id},
+            "cloudinary_public_id": public_id,
+        })
+        if still_used == 0:
+            safe_public_id = public_id
+
+    cleanup_image(filename=safe_filename, public_id=safe_public_id)
 
 
 def _find_product_or_none(product_id):
@@ -142,28 +178,48 @@ def get_product_admin(product_id):
 @bp.route("/api/admin/products", methods=["POST"])
 @admin_required
 def create_product():
+    uploaded_file = request.files.get("image")
+    has_file = bool(uploaded_file and uploaded_file.filename)
+    raw_image_url = request.form.get("image_url", "")
+
     try:
         fields = clean_product_fields(request.form)
-        image_ext = validate_image_upload(request.files.get("image"))
+        image_ext = validate_image_upload(uploaded_file) if has_file else None
+        external_url = clean_image_url(raw_image_url) if not has_file else None
+        if not has_file and not external_url:
+            raise ValidationError({"image": "Please choose an image file."})
     except ValidationError as exc:
         return _error(
             "Please fix the highlighted fields.", 400, exc.errors
         )
 
-    filename = save_image(request.files["image"], image_ext)
-    now = datetime.now(timezone.utc)
+    if image_ext is not None:
+        try:
+            stored = store_image(uploaded_file, image_ext)
+        except ImageUploadError as exc:
+            return _error(str(exc), 502)
+    else:
+        stored = {
+            "image_url": external_url,
+            "cloudinary_public_id": None,
+            "image_filename": None,
+        }
 
+    now = datetime.now(timezone.utc)
     doc = {
         **fields,
-        "image_filename": filename,
+        **stored,
         "created_at": now,
-        "updated_at": now
+        "updated_at": now,
     }
 
     try:
         result = get_db().products.insert_one(doc)
     except Exception:
-        delete_image(filename)
+        cleanup_image(
+            filename=stored.get("image_filename"),
+            public_id=stored.get("cloudinary_public_id"),
+        )
         raise
 
     doc["_id"] = result.inserted_id
@@ -182,32 +238,43 @@ def update_product(product_id):
     if doc is None:
         return _error("Product not found.", 404)
 
+    new_image = request.files.get("image")
+    has_file = bool(new_image and new_image.filename)
+    has_image_url_field = "image_url" in request.form
+
     try:
         fields = clean_product_fields(request.form, partial=True)
-        new_image = request.files.get("image")
-
-        image_ext = (
-            validate_image_upload(new_image)
-            if new_image and new_image.filename
+        image_ext = validate_image_upload(new_image) if has_file else None
+        external_url = (
+            clean_image_url(request.form.get("image_url", ""))
+            if (not has_file and has_image_url_field)
             else None
         )
-
     except ValidationError as exc:
         return _error(
             "Please fix the highlighted fields.", 400, exc.errors
         )
 
-    if not fields and image_ext is None:
+    if not fields and image_ext is None and external_url is None:
         return _error("Nothing to update.", 400)
 
     old_filename = doc.get("image_filename")
+    old_public_id = doc.get("cloudinary_public_id")
+    stored = None
 
     if image_ext is not None:
-        new_filename = save_image(new_image, image_ext)
-        fields["image_filename"] = new_filename
+        try:
+            stored = store_image(new_image, image_ext)
+        except ImageUploadError as exc:
+            return _error(str(exc), 502)
+        fields.update(stored)
+    elif external_url is not None and external_url != doc.get("image_url"):
+        fields["image_url"] = external_url
+        fields["image_filename"] = None
+        fields["cloudinary_public_id"] = None
 
-        # Remove the old Cloudinary URL so the new uploaded image is used.
-        fields["image_url"] = None
+    if not fields:
+        return _error("Nothing to update.", 400)
 
     fields["updated_at"] = datetime.now(timezone.utc)
 
@@ -217,12 +284,20 @@ def update_product(product_id):
             {"$set": fields}
         )
     except Exception:
-        if image_ext is not None:
-            delete_image(new_filename)
+        if stored is not None:
+            cleanup_image(
+                filename=stored.get("image_filename"),
+                public_id=stored.get("cloudinary_public_id"),
+            )
         raise
 
-    if image_ext is not None and old_filename:
-        delete_image(old_filename)
+    if stored is not None or (external_url is not None and external_url != doc.get("image_url")):
+        _cleanup_unused_image(
+            get_db(),
+            exclude_id=doc["_id"],
+            filename=old_filename,
+            public_id=old_public_id,
+        )
 
     updated = get_db().products.find_one({"_id": doc["_id"]})
 
@@ -241,7 +316,12 @@ def delete_product(product_id):
         return _error("Product not found.", 404)
 
     get_db().products.delete_one({"_id": doc["_id"]})
-    delete_image(doc.get("image_filename"))
+    _cleanup_unused_image(
+        get_db(),
+        exclude_id=doc["_id"],
+        filename=doc.get("image_filename"),
+        public_id=doc.get("cloudinary_public_id"),
+    )
 
     return jsonify({"message": "Product deleted."}), 200
 
@@ -258,7 +338,7 @@ def dashboard_stats():
         {
             "$group": {
                 "_id": None,
-                "stock": {"$sum": "$stock"}
+                "stock": {"$sum": {"$ifNull": ["$stock", 0]}}
             }
         }
     ]))
@@ -283,7 +363,8 @@ def dashboard_stats():
                 "id": str(d["_id"]),
                 "name": d["name"],
                 "stock": d.get("stock", 0),
-                "category": d["category"]
+                "category": d["category"],
+                "image_url": resolve_image_url(d),
             }
             for d in low_docs
         ],

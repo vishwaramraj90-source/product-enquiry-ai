@@ -41,6 +41,7 @@ def _enquiry_data(doc):
         "phone": doc["phone"],
         "message": doc["message"],
         "status": doc["status"],
+        "email_status": doc.get("email_status"),
         "created_at": doc["created_at"].isoformat(),
         "updated_at": doc["updated_at"].isoformat(),
     }
@@ -63,7 +64,7 @@ def create_enquiry():
     if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email) or len(email) > 254:
         return _error("Enter a valid email address.", 400)
 
-    if not re.fullmatch(r"[0-9+\-\s()]{7,20}", phone):
+    if not re.fullmatch(r"[0-9+\-\s()]{7,20}", phone) or len(_normalise_phone(phone)) < 7:
         return _error("Enter a valid phone number.", 400)
 
     if not message or len(message) > 2000:
@@ -122,46 +123,89 @@ def create_enquiry():
         "updated_at": now,
     }
 
-    # Save enquiry first
+    # Save enquiry first so it is never lost if email delivery fails
     result = db.enquiries.insert_one(doc)
     doc["_id"] = result.inserted_id
 
-    logger.info(
-        "Enquiry saved successfully. Customer email: %s",
-        email,
+    logger.info("Enquiry %s saved for product %s", doc["_id"], product_id)
+
+    admin_sent = bool(send_new_enquiry_notification(doc))
+    customer_sent = bool(send_customer_enquiry_confirmation(doc))
+
+    email_status = {
+        "admin_notified": admin_sent,
+        "customer_confirmed": customer_sent,
+    }
+    db.enquiries.update_one(
+        {"_id": doc["_id"]},
+        {"$set": {"email_status": email_status}},
     )
+    doc["email_status"] = email_status
 
-    # Send admin notification
-    print("\n========== ADMIN EMAIL TEST ==========")
-    admin_result = send_new_enquiry_notification(doc)
-    print("ADMIN EMAIL RESULT:", admin_result)
-    print("========== ADMIN EMAIL TEST END ==========\n")
-
-    # Send customer confirmation
-    print("\n========== CUSTOMER EMAIL TEST ==========")
-    print("Customer email:", email)
-    print("CUSTOMER EMAIL: Starting")
-
-    customer_result = send_customer_enquiry_confirmation(doc)
-
-    print("CUSTOMER EMAIL RESULT:", customer_result)
-    print("========== CUSTOMER EMAIL TEST END ==========\n")
-
-    return jsonify({
-        "message": "Your enquiry has been submitted successfully.",
+    response_body = {
         "enquiry": _enquiry_data(doc),
-    }), 201
+        "email_sent": admin_sent,
+        "admin_email_sent": admin_sent,
+        "customer_email_sent": customer_sent,
+    }
+
+    if admin_sent:
+        response_body["message"] = "Your enquiry has been submitted successfully."
+        if not customer_sent:
+            response_body["warning"] = (
+                "Your enquiry was submitted, but we could not send a confirmation email to your address."
+            )
+    else:
+        logger.warning("Enquiry %s saved but admin email notification failed.", doc["_id"])
+        response_body["message"] = (
+            "Your enquiry was saved, but the email notification could not be sent right now."
+        )
+        response_body["warning"] = (
+            "Our team can still view your enquiry in the dashboard, though email delivery failed."
+        )
+
+    return jsonify(response_body), 201
 
 
 # Admin views all enquiries
 @bp.route("/api/admin/enquiries", methods=["GET"])
 @admin_required
 def list_enquiries():
-    docs = get_db().enquiries.find().sort("created_at", -1)
+    search = request.args.get("search", "").strip()
+    status = request.args.get("status", "").strip()
+    query = {}
+
+    if status and status != "All":
+        query["status"] = status[:30]
+
+    if search:
+        pattern = {"$regex": re.escape(search[:100]), "$options": "i"}
+        query["$or"] = [
+            {"customer_name": pattern},
+            {"email": pattern},
+            {"phone": pattern},
+            {"product_name": pattern},
+        ]
+
+    docs = get_db().enquiries.find(query).sort("created_at", -1)
 
     return jsonify({
         "enquiries": [_enquiry_data(doc) for doc in docs]
     }), 200
+
+
+# Admin views a single enquiry
+@bp.route("/api/admin/enquiries/<enquiry_id>", methods=["GET"])
+@admin_required
+def get_enquiry(enquiry_id):
+    if not is_valid_object_id(enquiry_id):
+        return _error("Enquiry not found.", 404)
+
+    doc = get_db().enquiries.find_one({"_id": ObjectId(enquiry_id)})
+    if doc is None:
+        return _error("Enquiry not found.", 404)
+
+    return jsonify({"enquiry": _enquiry_data(doc)}), 200
 
 
 # Admin updates enquiry status
@@ -201,3 +245,17 @@ def update_enquiry(enquiry_id):
         "message": "Enquiry status updated.",
         "enquiry": _enquiry_data(updated),
     }), 200
+
+
+# Admin deletes an enquiry
+@bp.route("/api/admin/enquiries/<enquiry_id>", methods=["DELETE"])
+@admin_required
+def delete_enquiry(enquiry_id):
+    if not is_valid_object_id(enquiry_id):
+        return _error("Enquiry not found.", 404)
+
+    result = get_db().enquiries.delete_one({"_id": ObjectId(enquiry_id)})
+    if result.deleted_count == 0:
+        return _error("Enquiry not found.", 404)
+
+    return jsonify({"message": "Enquiry deleted."}), 200

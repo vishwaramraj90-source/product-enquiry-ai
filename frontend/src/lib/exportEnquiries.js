@@ -16,7 +16,11 @@ export function exportEnquiries(enquiries) {
   ];
 
   const escapeCSV = (value) => {
-    const safeValue = String(value ?? "").replace(/"/g, '""');
+    let text = String(value ?? "");
+    if (/^[=+\-@\t\r]/.test(text)) {
+      text = `'${text}`;
+    }
+    const safeValue = text.replace(/"/g, '""');
     return `"${safeValue}"`;
   };
 

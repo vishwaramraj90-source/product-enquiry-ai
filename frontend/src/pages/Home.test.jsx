@@ -1,6 +1,6 @@
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import Home from "./Home";
@@ -13,6 +13,7 @@ vi.mock("../lib/api", () => ({
   },
   errorMessage: vi.fn(),
   formatPrice: vi.fn((value) => `₹${value}`),
+  getImageUrl: vi.fn((url) => url || ""),
 }));
 
 vi.mock("../components/Chatbot", () => ({
@@ -164,6 +165,45 @@ describe("Customer Homepage", () => {
       await screen.findByText(
         "Your enquiry has been submitted successfully."
       )
+    ).toBeInTheDocument();
+  });
+
+  it("opens product details modal and transitions to enquiry form", async () => {
+    const user = userEvent.setup();
+    renderHome();
+
+    await screen.findByText("Wireless Headphones");
+    await user.click(screen.getAllByRole("button", { name: "Details" })[0]);
+
+    const dialog = screen.getByRole("dialog");
+    expect(
+      within(dialog).getByText("Premium wireless headphones")
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByRole("button", { name: "Close product details" })
+    ).toBeInTheDocument();
+
+    await user.click(
+      within(dialog).getByRole("button", { name: "Send Enquiry" })
+    );
+    expect(
+      screen.getByRole("button", { name: "Submit Enquiry" })
+    ).toBeInTheDocument();
+  });
+
+  it("validates enquiry fields before submitting", async () => {
+    const user = userEvent.setup();
+    renderHome();
+
+    await screen.findByText("Wireless Headphones");
+    await user.click(
+      screen.getAllByRole("button", { name: "Send Enquiry" })[0]
+    );
+    await user.click(screen.getByRole("button", { name: "Submit Enquiry" }));
+
+    expect(api.post).not.toHaveBeenCalled();
+    expect(
+      screen.getByText("Enter your name (1–100 characters).")
     ).toBeInTheDocument();
   });
 });

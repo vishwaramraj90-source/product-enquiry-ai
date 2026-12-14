@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { api, errorMessage, formatPrice, getImageUrl } from "../../lib/api";
+import { api, errorMessage, formatPrice } from "../../lib/api";
 import { CATEGORIES } from "../../lib/constants";
 import Alert from "../../components/Alert";
 import ConfirmDialog from "../../components/ConfirmDialog";
+import ProductImage from "../../components/ProductImage";
 
 export default function ProductsPage() {
   const location = useLocation();
@@ -88,7 +89,21 @@ export default function ProductsPage() {
         {loading && products.length === 0 ? (
           <p className="p-6 text-sm text-slate-500">Loading products…</p>
         ) : products.length === 0 ? (
-          <p className="p-6 text-sm text-slate-500">No products match your filters.</p>
+          <div className="p-8 text-center">
+            <p className="text-sm text-slate-500">No products match your filters.</p>
+            {(search || category) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearch("");
+                  setCategory("");
+                }}
+                className="btn-secondary mt-3"
+              >
+                Clear filters
+              </button>
+            )}
+          </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="min-w-full divide-y divide-slate-200 text-sm">
@@ -106,15 +121,14 @@ export default function ProductsPage() {
                 {products.map((p) => (
                   <tr key={p.id} className={loading ? "opacity-60" : ""}>
                     <td className="px-4 py-3">
-                      {p.image_url ? (
-                        <img
-                         src={getImageUrl(p.image_url)}
-                         alt={p.name}
-                        className="h-12 w-12 rounded-md object-cover ring-1 ring-slate-200"
-/>
-                      ) : (
-                        <div className="h-12 w-12 rounded-md bg-slate-100" />
-                      )}
+                      <div className="h-12 w-12 overflow-hidden rounded-md bg-slate-100 ring-1 ring-slate-200">
+                        <ProductImage
+                          src={p.image_url}
+                          alt={p.name}
+                          className="h-full w-full object-contain"
+                          fallbackText=""
+                        />
+                      </div>
                     </td>
                     <td className="px-4 py-3 font-medium text-slate-900">{p.name}</td>
                     <td className="px-4 py-3 text-slate-600">{p.category}</td>

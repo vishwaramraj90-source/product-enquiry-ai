@@ -1,9 +1,14 @@
-
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, errorMessage } from "../../lib/api";
 import { exportEnquiries } from "../../lib/exportEnquiries";
 
 const statuses = ["All", "New", "In Progress", "Resolved"];
+
+const STATUS_BADGE_STYLES = {
+  New: "bg-blue-50 text-blue-700 ring-1 ring-blue-200",
+  "In Progress": "bg-amber-50 text-amber-700 ring-1 ring-amber-200",
+  Resolved: "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200",
+};
 
 export default function EnquiriesPage() {
   const [enquiries, setEnquiries] = useState([]);
@@ -12,6 +17,7 @@ export default function EnquiriesPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [updatingId, setUpdatingId] = useState("");
+  const [selectedEnquiry, setSelectedEnquiry] = useState(null);
 
   const loadEnquiries = useCallback(async () => {
     setLoading(true);
@@ -40,10 +46,12 @@ export default function EnquiriesPage() {
         status,
       });
 
+      const updated = response.data.enquiry;
       setEnquiries((current) =>
-        current.map((item) =>
-          item.id === id ? response.data.enquiry : item
-        )
+        current.map((item) => (item.id === id ? updated : item))
+      );
+      setSelectedEnquiry((current) =>
+        current && current.id === id ? updated : current
       );
     } catch (err) {
       setError(errorMessage(err, "Unable to update enquiry status."));
@@ -214,6 +222,18 @@ export default function EnquiriesPage() {
           <p className="mt-2 text-sm text-slate-500">
             Try changing your search or status filter.
           </p>
+          {(search || filterStatus !== "All") && (
+            <button
+              type="button"
+              onClick={() => {
+                setSearch("");
+                setFilterStatus("All");
+              }}
+              className="btn-secondary mt-4"
+            >
+              Reset filters
+            </button>
+          )}
         </div>
       ) : (
         <div className="space-y-4">
@@ -224,12 +244,17 @@ export default function EnquiriesPage() {
                   <h2 className="text-lg font-semibold text-slate-900">
                     {item.customer_name}
                   </h2>
-                  <p className="text-sm text-slate-500">
+                  <p className="text-sm font-medium text-brand">
                     {item.product_name}
                   </p>
                 </div>
 
-                <span className="rounded-full bg-violet-50 px-3 py-1 text-xs font-semibold text-violet-700">
+                <span
+                  className={`rounded-full px-3 py-1 text-xs font-semibold ${
+                    STATUS_BADGE_STYLES[item.status] ||
+                    "bg-violet-50 text-violet-700"
+                  }`}
+                >
                   {item.status}
                 </span>
               </div>
@@ -237,16 +262,22 @@ export default function EnquiriesPage() {
               <div className="grid gap-3 text-sm sm:grid-cols-2">
                 <div>
                   <p className="text-slate-500">Email</p>
-                  <p className="break-all font-medium text-slate-800">
+                  <a
+                    href={`mailto:${item.email}`}
+                    className="break-all font-medium text-slate-800 hover:text-brand hover:underline"
+                  >
                     {item.email}
-                  </p>
+                  </a>
                 </div>
 
                 <div>
                   <p className="text-slate-500">Phone</p>
-                  <p className="font-medium text-slate-800">
+                  <a
+                    href={`tel:${item.phone}`}
+                    className="font-medium text-slate-800 hover:text-brand hover:underline"
+                  >
                     {item.phone}
-                  </p>
+                  </a>
                 </div>
 
                 <div className="sm:col-span-2">
@@ -264,40 +295,146 @@ export default function EnquiriesPage() {
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-3 border-t border-slate-100 pt-4">
-                <label
-                  htmlFor={`status-${item.id}`}
-                  className="text-sm font-medium text-slate-700"
-                >
-                  Update status:
-                </label>
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4">
+                <div className="flex flex-wrap items-center gap-3">
+                  <label
+                    htmlFor={`status-${item.id}`}
+                    className="text-sm font-medium text-slate-700"
+                  >
+                    Update status:
+                  </label>
 
-                <select
-                  id={`status-${item.id}`}
-                  value={item.status}
-                  disabled={updatingId === item.id}
-                  onChange={(event) =>
-                    updateStatus(item.id, event.target.value)
-                  }
-                  className="input max-w-xs"
-                >
-                  {statuses
-                    .filter((status) => status !== "All")
-                    .map((status) => (
-                      <option key={status} value={status}>
-                        {status}
-                      </option>
-                    ))}
-                </select>
+                  <select
+                    id={`status-${item.id}`}
+                    value={item.status}
+                    disabled={updatingId === item.id}
+                    onChange={(event) =>
+                      updateStatus(item.id, event.target.value)
+                    }
+                    className="input max-w-xs"
+                  >
+                    {statuses
+                      .filter((status) => status !== "All")
+                      .map((status) => (
+                        <option key={status} value={status}>
+                          {status}
+                        </option>
+                      ))}
+                  </select>
 
-                {updatingId === item.id && (
-                  <span className="text-xs text-slate-500">
-                    Updating...
-                  </span>
-                )}
+                  {updatingId === item.id && (
+                    <span className="text-xs text-slate-500">
+                      Updating...
+                    </span>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setSelectedEnquiry(item)}
+                  className="btn-secondary"
+                >
+                  View details
+                </button>
               </div>
             </article>
           ))}
+        </div>
+      )}
+
+      {/* Enquiry Details Modal */}
+      {selectedEnquiry && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-slate-900/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setSelectedEnquiry(null);
+          }}
+        >
+          <div className="my-auto w-full max-w-lg rounded-2xl bg-white p-6 shadow-2xl">
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <p className="text-xs font-semibold uppercase tracking-wider text-brand">
+                  Enquiry details
+                </p>
+                <h2 className="mt-1 text-xl font-bold text-slate-900">
+                  {selectedEnquiry.customer_name}
+                </h2>
+                <p className="text-sm text-slate-500">
+                  Product: {selectedEnquiry.product_name}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedEnquiry(null)}
+                className="rounded-lg px-2.5 py-0.5 text-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                aria-label="Close enquiry details"
+              >
+                ×
+              </button>
+            </div>
+
+            <div className="mt-5 space-y-3 text-sm">
+              <div className="grid grid-cols-2 gap-3 rounded-xl bg-slate-50 p-4">
+                <div>
+                  <p className="text-xs text-slate-500">Email</p>
+                  <p className="break-all font-medium text-slate-900">
+                    {selectedEnquiry.email}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-xs text-slate-500">Phone</p>
+                  <p className="font-medium text-slate-900">
+                    {selectedEnquiry.phone}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-xs text-slate-500">Submitted</p>
+                  <p className="text-slate-800">
+                    {formatDate(selectedEnquiry.created_at)}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-xs text-slate-500">Email notification</p>
+                  <p className="text-slate-800">
+                    {selectedEnquiry.email_status
+                      ? selectedEnquiry.email_status.admin_notified
+                        ? "Admin notified"
+                        : "Delivery failed"
+                      : "Not recorded"}
+                  </p>
+                </div>
+              </div>
+
+              <div>
+                <p className="mb-1 text-xs font-medium text-slate-500">
+                  Message
+                </p>
+                <div className="whitespace-pre-wrap rounded-xl border border-slate-200 bg-white p-3 text-slate-800">
+                  {selectedEnquiry.message}
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-6 flex justify-end gap-3">
+              <a
+                href={`mailto:${selectedEnquiry.email}?subject=${encodeURIComponent(
+                  `Re: Your enquiry about ${selectedEnquiry.product_name}`
+                )}`}
+                className="btn-primary"
+              >
+                Reply via Email
+              </a>
+              <button
+                type="button"
+                onClick={() => setSelectedEnquiry(null)}
+                className="btn-secondary"
+              >
+                Close
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </section>

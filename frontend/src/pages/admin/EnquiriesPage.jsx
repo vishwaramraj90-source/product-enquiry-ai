@@ -26,6 +26,9 @@ export default function EnquiriesPage() {
   const [emailDiag, setEmailDiag] = useState(null);
   const [checkingEmail, setCheckingEmail] = useState(false);
   const [emailDiagError, setEmailDiagError] = useState("");
+  const [sendingTestEmail, setSendingTestEmail] = useState(false);
+  const [testEmailResult, setTestEmailResult] = useState(null);
+  const [retryingEnquiryEmail, setRetryingEnquiryEmail] = useState(false);
 
   const loadEnquiries = useCallback(async () => {
     setLoading(true);
@@ -82,6 +85,7 @@ export default function EnquiriesPage() {
   async function checkEmailSetup() {
     setCheckingEmail(true);
     setEmailDiagError("");
+    setTestEmailResult(null);
     try {
       const response = await api.get("/admin/email-status", {
         params: { verify: "true" },
@@ -91,6 +95,48 @@ export default function EnquiriesPage() {
       setEmailDiagError(errorMessage(err, "Unable to check email configuration."));
     } finally {
       setCheckingEmail(false);
+    }
+  }
+
+  async function sendDiagnosticTestEmail() {
+    setSendingTestEmail(true);
+    setTestEmailResult(null);
+    try {
+      const { data } = await api.post("/admin/email-status/test");
+      setTestEmailResult({ ok: true, message: data.message || "Test email sent." });
+    } catch (err) {
+      setTestEmailResult({
+        ok: false,
+        message: errorMessage(err, "Test email delivery failed."),
+      });
+    } finally {
+      setSendingTestEmail(false);
+    }
+  }
+
+  async function retryEnquiryEmail(enquiryId) {
+    setRetryingEnquiryEmail(true);
+    setReplyFeedback(null);
+    try {
+      const { data } = await api.post(`/admin/enquiries/${enquiryId}/resend-email`);
+      const updated = data.enquiry;
+      setEnquiries((current) =>
+        current.map((item) => (item.id === updated.id ? updated : item))
+      );
+      setSelectedEnquiry(updated);
+      setReplyFeedback({
+        ok: Boolean(data.email_sent),
+        text: data.message,
+        detail: updated.email_status?.admin_error || "",
+      });
+    } catch (err) {
+      setReplyFeedback({
+        ok: false,
+        text: errorMessage(err, "Email retry failed."),
+        detail: "",
+      });
+    } finally {
+      setRetryingEnquiryEmail(false);
     }
   }
 
@@ -234,28 +280,70 @@ export default function EnquiriesPage() {
 
       {emailDiag && (
         <div className="card space-y-3 border border-slate-200">
-          <div className="flex items-start justify-between gap-3">
+          <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <h2 className="text-base font-semibold text-slate-900">
                 Email Delivery Diagnostics
               </h2>
               <p className="text-xs text-slate-500">
-                Provider mode: {emailDiag.email_provider} · SMTP:{" "}
-                {emailDiag.mail_server || "not set"}:{emailDiag.mail_port || "-"}
+                Mode: {emailDiag.email_provider} · Primary provider:{" "}
+                <span className="font-semibold uppercase text-slate-700">
+                  {emailDiag.effective_provider || "smtp"}
+                </span>
+                {" · "}SMTP: {emailDiag.mail_server || "not set"}:{emailDiag.mail_port || "-"}
                 {emailDiag.mail_use_ssl ? " (SSL)" : emailDiag.mail_use_tls ? " (TLS)" : ""}
                 {" · "}Resend API:{" "}
                 {emailDiag.has_resend_api_key ? "Configured" : "Not configured"}
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => setEmailDiag(null)}
-              className="rounded px-2 py-0.5 text-sm text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-              aria-label="Close email diagnostics"
-            >
-              ×
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={sendDiagnosticTestEmail}
+                disabled={sendingTestEmail}
+                className="btn-primary px-3 py-1.5 text-xs"
+              >
+                {sendingTestEmail ? "Sending Test..." : "Send Test Email"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setEmailDiag(null)}
+                className="rounded px-2 py-0.5 text-sm text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                aria-label="Close email diagnostics"
+              >
+                ×
+              </button>
+            </div>
           </div>
+
+          <div className="flex flex-wrap gap-2 text-xs">
+            <span className={`rounded-full px-2.5 py-1 font-medium ${emailDiag.has_admin_email ? "bg-emerald-50 text-emerald-700" : "bg-red-50 text-red-700"}`}>
+              Admin Email: {emailDiag.has_admin_email ? "Set" : "Missing"}
+            </span>
+            <span className={`rounded-full px-2.5 py-1 font-medium ${emailDiag.has_sender ? "bg-emerald-50 text-emerald-700" : "bg-red-50 text-red-700"}`}>
+              Sender: {emailDiag.has_sender ? "Set" : "Missing"}
+            </span>
+            <span className={`rounded-full px-2.5 py-1 font-medium ${emailDiag.has_mail_username && emailDiag.has_mail_password ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-800"}`}>
+              SMTP Creds: {emailDiag.has_mail_username && emailDiag.has_mail_password ? "Set" : "Incomplete"}
+            </span>
+            <span className={`rounded-full px-2.5 py-1 font-medium ${emailDiag.has_resend_api_key ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-600"}`}>
+              Resend Key: {emailDiag.has_resend_api_key ? "Set" : "Not set"}
+            </span>
+          </div>
+
+          {emailDiag.resend_check && (
+            <div
+              className={`rounded-lg border p-3 text-sm ${
+                emailDiag.resend_check.ok
+                  ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                  : "border-red-200 bg-red-50 text-red-800"
+              }`}
+            >
+              {emailDiag.resend_check.ok
+                ? `Resend API key verified (sender: ${emailDiag.resend_from || "onboarding@resend.dev"}).`
+                : `Resend check failed: ${emailDiag.resend_check.error}`}
+            </div>
+          )}
 
           {emailDiag.smtp_check && (
             <div
@@ -269,6 +357,26 @@ export default function EnquiriesPage() {
                 ? "Live SMTP connection and authentication succeeded."
                 : `SMTP check failed: ${emailDiag.smtp_check.error}`}
             </div>
+          )}
+
+          {testEmailResult && (
+            <div
+              className={`rounded-lg border p-3 text-sm ${
+                testEmailResult.ok
+                  ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                  : "border-red-200 bg-red-50 text-red-800"
+              }`}
+            >
+              {testEmailResult.message}
+            </div>
+          )}
+
+          {emailDiag.warnings?.length > 0 && (
+            <ul className="list-disc space-y-1 pl-5 text-xs text-amber-800">
+              {emailDiag.warnings.map((w) => (
+                <li key={w}>{w}</li>
+              ))}
+            </ul>
           )}
 
           {emailDiag.problems?.length > 0 && (
@@ -575,10 +683,26 @@ export default function EnquiriesPage() {
                   <p className="text-slate-800">
                     {selectedEnquiry.email_status
                       ? selectedEnquiry.email_status.admin_notified
-                        ? "Admin notified"
+                        ? `Admin notified${
+                            selectedEnquiry.email_status.admin_provider
+                              ? ` (${selectedEnquiry.email_status.admin_provider.toUpperCase()})`
+                              : ""
+                          }`
                         : selectedEnquiry.email_status.admin_error || "Delivery failed"
                       : "Not recorded"}
                   </p>
+                  {selectedEnquiry.email_status &&
+                    (!selectedEnquiry.email_status.admin_notified ||
+                      !selectedEnquiry.email_status.customer_confirmed) && (
+                      <button
+                        type="button"
+                        onClick={() => retryEnquiryEmail(selectedEnquiry.id)}
+                        disabled={retryingEnquiryEmail}
+                        className="mt-1 text-xs font-semibold text-brand hover:underline disabled:opacity-50"
+                      >
+                        {retryingEnquiryEmail ? "Retrying..." : "Retry Failed Email"}
+                      </button>
+                    )}
                 </div>
               </div>
 

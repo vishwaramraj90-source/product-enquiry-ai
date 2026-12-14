@@ -170,6 +170,14 @@ expect(
     expect(
       await screen.findByText("Live SMTP connection and authentication succeeded.")
     ).toBeInTheDocument();
+
+    api.post.mockResolvedValue({
+      data: { ok: true, provider: "resend", message: "Test email delivered via resend." },
+    });
+    await user.click(screen.getByRole("button", { name: "Send Test Email" }));
+    expect(
+      await screen.findByText("Test email delivered via resend.")
+    ).toBeInTheDocument();
   });
 
   it("sends an admin reply from enquiry details modal", async () => {

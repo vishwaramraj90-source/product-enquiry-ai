@@ -3,7 +3,7 @@ import importlib
 import smtplib
 
 import app.config as config_mod
-from app.config import validate_email_config
+from app.config import select_effective_email_provider, validate_email_config
 from app.email_service import (
     _clean_smtp_password,
     get_last_email_error,
@@ -316,3 +316,126 @@ def test_smtp_timeout_without_resend_records_clear_error(app, monkeypatch):
 
         assert send_new_enquiry_notification(enquiry) is False
         assert "timed out" in get_last_email_error().lower()
+
+
+def test_render_auto_mode_prefers_resend_and_avoids_gmail_sender(monkeypatch):
+    monkeypatch.setattr("dotenv.load_dotenv", lambda *args, **kwargs: False)
+    monkeypatch.setenv("RENDER", "true")
+    monkeypatch.setenv("MAIL_DEFAULT_SENDER", "mygmail@gmail.com")
+    monkeypatch.setenv("RESEND_API_KEY", "re_secret_123")
+    monkeypatch.delenv("RESEND_FROM", raising=False)
+
+    reloaded = importlib.reload(config_mod)
+    try:
+        assert reloaded.Config.IS_RENDER is True
+        assert "onboarding@resend.dev" in reloaded.Config.RESEND_FROM
+        assert select_effective_email_provider({
+            "EMAIL_PROVIDER": "auto",
+            "RESEND_API_KEY": "re_secret_123",
+            "IS_RENDER": True,
+        }) == "resend"
+    finally:
+        importlib.reload(config_mod)
+
+
+def test_resend_retries_transient_503_with_idempotency_key(app, monkeypatch):
+    monkeypatch.setattr("app.email_service.time.sleep", lambda *_: None)
+    attempts = []
+
+    class FakeResp:
+        def __init__(self, status_code, body):
+            self.status_code = status_code
+            self.ok = 200 <= status_code < 300
+            self._body = body
+
+        def json(self):
+            return self._body
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        attempts.append((headers.get("Idempotency-Key"), headers.get("Authorization")))
+        if len(attempts) == 1:
+            return FakeResp(503, {"message": "Temporary error"})
+        return FakeResp(200, {"id": "email_1"})
+
+    monkeypatch.setattr("app.email_service.requests.post", fake_post)
+
+    with app.app_context():
+        app.config["EMAIL_PROVIDER"] = "resend"
+        app.config["RESEND_API_KEY"] = "re_test_key"
+        app.config["ADMIN_EMAIL"] = "admin@example.com"
+
+        ok = send_new_enquiry_notification({
+            "id": "enq999",
+            "customer_name": "Arun",
+            "product_name": "Wireless Mouse",
+            "email": "arun@example.com",
+            "phone": "9876543210",
+            "message": "Hello",
+        })
+        assert ok is True
+        assert get_last_email_provider() == "resend"
+        assert len(attempts) == 2
+        assert attempts[0][0] == "admin-new-enq999"
+        assert attempts[1][0] == "admin-new-enq999"
+
+
+def test_admin_test_email_and_resend_enquiry_endpoints(app, client, auth_headers, monkeypatch):
+    monkeypatch.setattr("app.email_service.time.sleep", lambda *_: None)
+
+    class FakeResp:
+        ok = True
+        status_code = 200
+
+        def json(self):
+            return {"id": "msg_123"}
+
+    monkeypatch.setattr("app.email_service.requests.post", lambda *a, **kw: FakeResp())
+
+    app.config["EMAIL_PROVIDER"] = "resend"
+    app.config["RESEND_API_KEY"] = "re_super_secret_token"
+    app.config["ADMIN_EMAIL"] = "admin@example.com"
+
+    test_res = client.post("/api/admin/email-status/test", headers=auth_headers)
+    assert test_res.status_code == 200
+    assert test_res.get_json()["provider"] == "resend"
+    assert "re_super_secret_token" not in test_res.get_data(as_text=True)
+
+    # Create a product & an enquiry that failed email initially
+    import io
+    from .conftest import PNG_BYTES
+    prod = client.post(
+        "/api/admin/products",
+        data={
+            "name": "Mouse",
+            "description": "Wireless",
+            "category": "Electronics",
+            "price": "500",
+            "stock": "5",
+            "image": (io.BytesIO(PNG_BYTES), "mouse.png"),
+        },
+        headers=auth_headers,
+        content_type="multipart/form-data",
+    ).get_json()["product"]
+
+    monkeypatch.setattr("app.enquiries.send_new_enquiry_notification", lambda *a, **kw: False)
+    monkeypatch.setattr("app.enquiries.send_customer_enquiry_confirmation", lambda *a, **kw: False)
+    enq = client.post(
+        "/api/enquiries",
+        json={
+            "product_id": prod["id"],
+            "customer_name": "Arun",
+            "email": "arun@example.com",
+            "phone": "9876543210",
+            "message": "Need quote",
+        },
+    ).get_json()["enquiry"]
+
+    # Retry succeeds and avoids duplicate retries afterwards
+    monkeypatch.setattr("app.enquiries.send_new_enquiry_notification", lambda *a, **kw: True)
+    monkeypatch.setattr("app.enquiries.send_customer_enquiry_confirmation", lambda *a, **kw: True)
+    retry = client.post(f"/api/admin/enquiries/{enq['id']}/resend-email", headers=auth_headers)
+    assert retry.status_code == 200
+    assert retry.get_json()["email_sent"] is True
+
+    second_retry = client.post(f"/api/admin/enquiries/{enq['id']}/resend-email", headers=auth_headers)
+    assert second_retry.status_code == 409

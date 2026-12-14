@@ -148,7 +148,15 @@ class Config:
     ADMIN_EMAIL = _first_env("ADMIN_EMAIL").strip()
 
     RESEND_API_KEY = _first_env("RESEND_API_KEY").strip()
-    RESEND_FROM = _first_env("RESEND_FROM", "MAIL_FROM", "MAIL_DEFAULT_SENDER").strip()
+    _explicit_resend_from = _first_env("RESEND_FROM").strip()
+    RESEND_FROM = _explicit_resend_from or (
+        MAIL_FROM
+        if MAIL_FROM
+        and parseaddr(MAIL_FROM)[1].split("@")[-1].lower()
+        not in {"gmail.com", "googlemail.com", "yahoo.com", "outlook.com", "hotmail.com", "live.com", "icloud.com"}
+        else "Product Enquiry AI <onboarding@resend.dev>"
+    )
+    IS_RENDER = bool(os.getenv("RENDER") or os.getenv("RENDER_SERVICE_ID"))
 
     # Frontend CORS
     CORS_ORIGINS = [
@@ -237,6 +245,25 @@ def get_email_warnings(config):
                 "MAIL_PASSWORD / SMTP_PASSWORD does not look like a 16-character Gmail App Password."
             )
     return warnings
+
+
+def select_effective_email_provider(config):
+    """Select the primary email provider ('resend' or 'smtp') for the current environment."""
+    configured_mode = str(config.get("EMAIL_PROVIDER") or "auto").strip().lower()
+    if configured_mode in ("resend", "smtp"):
+        return configured_mode
+
+    has_resend = bool(str(config.get("RESEND_API_KEY") or "").strip())
+    smtp_ok, _ = validate_smtp_config(config)
+    is_render = bool(config.get("IS_RENDER"))
+
+    if has_resend and (is_render or not smtp_ok):
+        return "resend"
+    if smtp_ok:
+        return "smtp"
+    if has_resend:
+        return "resend"
+    return "smtp"
 
 
 def validate_email_config(config):

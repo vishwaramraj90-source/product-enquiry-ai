@@ -8,7 +8,12 @@ from bson import ObjectId
 from flask import Blueprint, current_app, g, jsonify, request
 
 from .auth import admin_required
-from .config import get_email_warnings, validate_email_config, validate_smtp_config
+from .config import (
+    get_email_warnings,
+    select_effective_email_provider,
+    validate_email_config,
+    validate_smtp_config,
+)
 from .db import get_db
 from .notifications import (
     ADMIN_RECIPIENT,
@@ -26,6 +31,8 @@ from .email_service import (
     send_customer_message_notification_to_admin,
     send_customer_status_update_email,
     send_new_enquiry_notification,
+    send_test_email,
+    verify_resend_connection,
     verify_smtp_connection,
 )
 
@@ -228,13 +235,14 @@ def create_enquiry():
     return jsonify(response_body), 201
 
 
-# Admin checks email configuration / SMTP health without exposing secrets
+# Admin checks email configuration / SMTP & Resend health without exposing secrets
 @bp.route("/api/admin/email-status", methods=["GET"])
 @admin_required
 def email_status_check():
     cfg = current_app.config
     ok, problems = validate_email_config(cfg)
     smtp_ok, smtp_problems = validate_smtp_config(cfg)
+    has_resend = bool(cfg.get("RESEND_API_KEY"))
     payload = {
         "configured": ok,
         "problems": problems,
@@ -242,7 +250,10 @@ def email_status_check():
         "smtp_configured": smtp_ok,
         "smtp_problems": smtp_problems,
         "email_provider": cfg.get("EMAIL_PROVIDER", "auto"),
-        "has_resend_api_key": bool(cfg.get("RESEND_API_KEY")),
+        "effective_provider": select_effective_email_provider(cfg),
+        "is_render": bool(cfg.get("IS_RENDER")),
+        "has_resend_api_key": has_resend,
+        "resend_from": cfg.get("RESEND_FROM") or None,
         "mail_server": cfg.get("MAIL_SERVER") or None,
         "mail_port": cfg.get("MAIL_PORT"),
         "mail_use_tls": bool(cfg.get("MAIL_USE_TLS")),
@@ -254,7 +265,77 @@ def email_status_check():
     }
     if request.args.get("verify", "").lower() == "true":
         payload["smtp_check"] = verify_smtp_connection()
+        if has_resend:
+            payload["resend_check"] = verify_resend_connection()
     return jsonify(payload), 200
+
+
+# Admin sends a live diagnostic test email to ADMIN_EMAIL
+@bp.route("/api/admin/email-status/test", methods=["POST"])
+@admin_required
+def send_diagnostic_test_email():
+    result = send_test_email()
+    if result["ok"]:
+        return jsonify({
+            "ok": True,
+            "provider": result["provider"],
+            "message": f"Test email delivered via {result['provider']}.",
+        }), 200
+    return jsonify({
+        "ok": False,
+        "provider": result["provider"],
+        "error": result["error"],
+    }), 502
+
+
+# Admin retries failed email notifications for a saved enquiry (never duplicates already-sent ones)
+@bp.route("/api/admin/enquiries/<enquiry_id>/resend-email", methods=["POST"])
+@admin_required
+def resend_enquiry_email(enquiry_id):
+    if not is_valid_object_id(enquiry_id):
+        return _error("Enquiry not found.", 404)
+
+    db = get_db()
+    doc = db.enquiries.find_one({"_id": ObjectId(enquiry_id)})
+    if doc is None:
+        return _error("Enquiry not found.", 404)
+
+    status = dict(doc.get("email_status") or {})
+    admin_sent = bool(status.get("admin_notified"))
+    customer_sent = bool(status.get("customer_confirmed"))
+
+    if admin_sent and customer_sent:
+        return _error("Emails for this enquiry have already been delivered.", 409)
+
+    if not admin_sent:
+        admin_sent = bool(send_new_enquiry_notification(doc))
+        status["admin_notified"] = admin_sent
+        if admin_sent:
+            status["admin_provider"] = get_last_email_provider()
+            status.pop("admin_error", None)
+        else:
+            status["admin_error"] = get_last_email_error() or "Admin email delivery failed."
+
+    if not customer_sent:
+        customer_sent = bool(send_customer_enquiry_confirmation(doc))
+        status["customer_confirmed"] = customer_sent
+        if customer_sent:
+            status["customer_provider"] = get_last_email_provider()
+            status.pop("customer_error", None)
+        else:
+            status["customer_error"] = get_last_email_error() or "Customer confirmation email failed."
+
+    db.enquiries.update_one(
+        {"_id": doc["_id"]},
+        {"$set": {"email_status": status, "updated_at": datetime.now(timezone.utc)}},
+    )
+    updated = db.enquiries.find_one({"_id": doc["_id"]})
+
+    return jsonify({
+        "message": "Notification emails resent." if admin_sent else "Email retry failed.",
+        "email_sent": admin_sent,
+        "enquiry": _enquiry_data(updated),
+    }), 200 if admin_sent else 502
 
 
 # Admin views all enquiries

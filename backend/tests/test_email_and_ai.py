@@ -1,10 +1,13 @@
 from types import SimpleNamespace
+import importlib
 import smtplib
 
+import app.config as config_mod
 from app.config import validate_email_config
 from app.email_service import (
     _clean_smtp_password,
     get_last_email_error,
+    get_last_email_provider,
     send_customer_enquiry_confirmation,
     send_new_enquiry_notification,
 )
@@ -209,3 +212,107 @@ def test_admin_email_status_endpoint_hides_secrets(app, client, auth_headers):
     assert body["configured"] is True
     assert body["has_mail_password"] is True
     assert "super-secret-app-password" not in res.get_data(as_text=True)
+
+
+def test_config_supports_smtp_aliases_and_mail_default_sender(monkeypatch):
+    for key in [
+        "MAIL_SERVER", "MAIL_PORT", "MAIL_USERNAME", "MAIL_PASSWORD", "MAIL_FROM",
+        "SMTP_HOST", "SMTP_PORT", "SMTP_USERNAME", "SMTP_PASSWORD", "MAIL_DEFAULT_SENDER",
+    ]:
+        monkeypatch.delenv(key, raising=False)
+
+    monkeypatch.setenv("SMTP_HOST", "smtp.gmail.com")
+    monkeypatch.setenv("SMTP_PORT", "465")
+    monkeypatch.setenv("SMTP_USERNAME", "render@gmail.com")
+    monkeypatch.setenv("SMTP_PASSWORD", "abcd efgh ijkl mnop")
+    monkeypatch.setenv("MAIL_DEFAULT_SENDER", "Store <render@gmail.com>")
+
+    # Reload config module without clobbering .env (patch load_dotenv to no-op for this test)
+    monkeypatch.setattr("dotenv.load_dotenv", lambda *args, **kwargs: False)
+    reloaded = importlib.reload(config_mod)
+    try:
+        assert reloaded.Config.MAIL_SERVER == "smtp.gmail.com"
+        assert reloaded.Config.MAIL_PORT == 465
+        assert reloaded.Config.MAIL_USE_SSL is True
+        assert reloaded.Config.MAIL_USERNAME == "render@gmail.com"
+        assert reloaded.Config.MAIL_PASSWORD == "abcd efgh ijkl mnop"
+        assert reloaded.Config.MAIL_FROM == "Store <render@gmail.com>"
+    finally:
+        importlib.reload(config_mod)
+
+
+def test_resend_fallback_used_when_smtp_port_blocked(app, monkeypatch):
+    class TimeoutSMTP:
+        def __init__(self, host, port, timeout=None):
+            raise TimeoutError("timed out")
+
+    monkeypatch.setattr("app.email_service.smtplib.SMTP", TimeoutSMTP)
+
+    sent_payloads = []
+
+    class FakeResp:
+        ok = True
+        status_code = 200
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        sent_payloads.append((url, headers["Authorization"], json))
+        return FakeResp()
+
+    monkeypatch.setattr("app.email_service.requests.post", fake_post)
+
+    enquiry = {
+        "customer_name": "Arun",
+        "product_name": "Wireless Mouse",
+        "email": "arun@example.com",
+        "phone": "9876543210",
+        "message": "Interested",
+    }
+
+    with app.app_context():
+        app.config["EMAIL_PROVIDER"] = "auto"
+        app.config["MAIL_SERVER"] = "smtp.gmail.com"
+        app.config["MAIL_PORT"] = 587
+        app.config["MAIL_USE_TLS"] = True
+        app.config["MAIL_USERNAME"] = "store@example.com"
+        app.config["MAIL_PASSWORD"] = "abcdefghijklmnop"
+        app.config["ADMIN_EMAIL"] = "admin@example.com"
+        app.config["RESEND_API_KEY"] = "re_test_key"
+
+        assert send_new_enquiry_notification(enquiry) is True
+        assert get_last_email_provider() == "resend"
+        assert send_customer_enquiry_confirmation(enquiry) is True
+        assert get_last_email_provider() == "resend"
+
+    assert len(sent_payloads) == 2
+    assert sent_payloads[0][2]["to"] == ["admin@example.com"]
+    assert sent_payloads[0][2]["reply_to"] == "arun@example.com"
+    assert sent_payloads[1][2]["to"] == ["arun@example.com"]
+
+
+def test_smtp_timeout_without_resend_records_clear_error(app, monkeypatch):
+    class TimeoutSMTP:
+        def __init__(self, host, port, timeout=None):
+            raise TimeoutError("timed out")
+
+    monkeypatch.setattr("app.email_service.smtplib.SMTP", TimeoutSMTP)
+
+    enquiry = {
+        "customer_name": "Arun",
+        "product_name": "Wireless Mouse",
+        "email": "arun@example.com",
+        "phone": "9876543210",
+        "message": "Interested",
+    }
+
+    with app.app_context():
+        app.config["EMAIL_PROVIDER"] = "auto"
+        app.config["MAIL_SERVER"] = "smtp.gmail.com"
+        app.config["MAIL_PORT"] = 587
+        app.config["MAIL_USE_TLS"] = True
+        app.config["MAIL_USERNAME"] = "store@example.com"
+        app.config["MAIL_PASSWORD"] = "abcdefghijklmnop"
+        app.config["ADMIN_EMAIL"] = "admin@example.com"
+        app.config["RESEND_API_KEY"] = ""
+
+        assert send_new_enquiry_notification(enquiry) is False
+        assert "timed out" in get_last_email_error().lower()

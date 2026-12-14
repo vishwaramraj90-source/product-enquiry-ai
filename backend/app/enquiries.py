@@ -7,11 +7,12 @@ from bson import ObjectId
 from flask import Blueprint, current_app, jsonify, request
 
 from .auth import admin_required
-from .config import validate_email_config
+from .config import get_email_warnings, validate_email_config, validate_smtp_config
 from .db import get_db
 from .validation import is_valid_object_id
 from .email_service import (
     get_last_email_error,
+    get_last_email_provider,
     send_new_enquiry_notification,
     send_customer_enquiry_confirmation,
     verify_smtp_connection,
@@ -133,15 +134,21 @@ def create_enquiry():
     logger.info("Enquiry %s saved for product %s", doc["_id"], product_id)
 
     admin_sent = bool(send_new_enquiry_notification(doc))
+    admin_provider = get_last_email_provider()
     admin_error = None if admin_sent else (get_last_email_error() or "Admin email notification failed.")
 
     customer_sent = bool(send_customer_enquiry_confirmation(doc))
+    customer_provider = get_last_email_provider()
     customer_error = None if customer_sent else (get_last_email_error() or "Customer confirmation email failed.")
 
     email_status = {
         "admin_notified": admin_sent,
         "customer_confirmed": customer_sent,
     }
+    if admin_provider:
+        email_status["admin_provider"] = admin_provider
+    if customer_provider:
+        email_status["customer_provider"] = customer_provider
     if admin_error:
         email_status["admin_error"] = admin_error
     if customer_error:
@@ -188,15 +195,22 @@ def create_enquiry():
 def email_status_check():
     cfg = current_app.config
     ok, problems = validate_email_config(cfg)
+    smtp_ok, smtp_problems = validate_smtp_config(cfg)
     payload = {
         "configured": ok,
         "problems": problems,
+        "warnings": get_email_warnings(cfg),
+        "smtp_configured": smtp_ok,
+        "smtp_problems": smtp_problems,
+        "email_provider": cfg.get("EMAIL_PROVIDER", "auto"),
+        "has_resend_api_key": bool(cfg.get("RESEND_API_KEY")),
         "mail_server": cfg.get("MAIL_SERVER") or None,
         "mail_port": cfg.get("MAIL_PORT"),
         "mail_use_tls": bool(cfg.get("MAIL_USE_TLS")),
         "mail_use_ssl": bool(cfg.get("MAIL_USE_SSL")) or cfg.get("MAIL_PORT") == 465,
         "has_mail_username": bool(cfg.get("MAIL_USERNAME")),
         "has_mail_password": bool(cfg.get("MAIL_PASSWORD")),
+        "has_sender": bool(cfg.get("MAIL_FROM") or cfg.get("MAIL_USERNAME")),
         "has_admin_email": bool(cfg.get("ADMIN_EMAIL")),
     }
     if request.args.get("verify", "").lower() == "true":

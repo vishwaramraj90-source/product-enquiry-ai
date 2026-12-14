@@ -1,5 +1,6 @@
 
 import os
+from email.utils import parseaddr
 from urllib.parse import urlparse
 from dotenv import load_dotenv
 
@@ -30,6 +31,30 @@ PRODUCT_CATEGORIES = [
 
 def _int_env(name, default):
     return int(os.getenv(name, str(default)))
+
+
+def _first_env(*names, default=""):
+    for name in names:
+        val = os.getenv(name)
+        if val is not None and val.strip() != "":
+            return val
+    return default
+
+
+def _port_env(*names, default=587):
+    raw = _first_env(*names, default=str(default)).strip()
+    try:
+        return int(raw)
+    except ValueError:
+        return raw
+
+
+def _bool_env(*names, default=False):
+    for name in names:
+        val = os.getenv(name)
+        if val is not None and val.strip() != "":
+            return val.strip().lower() == "true"
+    return default
 
 
 def _parse_cloudinary_url(raw_url):
@@ -94,26 +119,36 @@ class Config:
     CLOUDINARY_API_SECRET = os.getenv("CLOUDINARY_API_SECRET", "").strip() or _cld_url_secret
     CLOUDINARY_FOLDER = os.getenv("CLOUDINARY_FOLDER", "product-enquiry-ai").strip()
 
-    # Email Notification (Gmail SMTP)
-    MAIL_SERVER = os.getenv(
+    # Email Notification (Gmail SMTP / Resend HTTPS API)
+    EMAIL_PROVIDER = _first_env("EMAIL_PROVIDER", default="auto").strip().lower()
+
+    MAIL_SERVER = _first_env(
         "MAIL_SERVER",
-        "smtp.gmail.com"
+        "SMTP_HOST",
+        default="smtp.gmail.com",
     ).strip()
 
-    MAIL_PORT = _int_env("MAIL_PORT", 587)
+    MAIL_PORT = _port_env("MAIL_PORT", "SMTP_PORT", default=587)
 
-    MAIL_USE_TLS = (
-        os.getenv("MAIL_USE_TLS", "True").lower() == "true"
+    MAIL_USE_TLS = _bool_env(
+        "MAIL_USE_TLS",
+        "SMTP_USE_TLS",
+        default=(MAIL_PORT != 465),
     )
-    MAIL_USE_SSL = (
-        os.getenv("MAIL_USE_SSL", "False").lower() == "true"
+    MAIL_USE_SSL = _bool_env(
+        "MAIL_USE_SSL",
+        "SMTP_USE_SSL",
+        default=(MAIL_PORT == 465),
     )
     MAIL_TIMEOUT = _int_env("MAIL_TIMEOUT", 10)
 
-    MAIL_USERNAME = os.getenv("MAIL_USERNAME", "").strip()
-    MAIL_PASSWORD = os.getenv("MAIL_PASSWORD", "")
-    MAIL_FROM = os.getenv("MAIL_FROM", "").strip()
-    ADMIN_EMAIL = os.getenv("ADMIN_EMAIL", "").strip()
+    MAIL_USERNAME = _first_env("MAIL_USERNAME", "SMTP_USERNAME").strip()
+    MAIL_PASSWORD = _first_env("MAIL_PASSWORD", "SMTP_PASSWORD")
+    MAIL_FROM = _first_env("MAIL_FROM", "MAIL_DEFAULT_SENDER").strip()
+    ADMIN_EMAIL = _first_env("ADMIN_EMAIL").strip()
+
+    RESEND_API_KEY = _first_env("RESEND_API_KEY").strip()
+    RESEND_FROM = _first_env("RESEND_FROM", "MAIL_FROM", "MAIL_DEFAULT_SENDER").strip()
 
     # Frontend CORS
     CORS_ORIGINS = [
@@ -142,35 +177,95 @@ class Config:
     PRODUCT_CATEGORIES = PRODUCT_CATEGORIES
 
 
-def validate_email_config(config):
-    """Validate SMTP/email configuration without exposing credential values."""
+def _is_valid_email_addr(value):
+    _, addr = parseaddr(str(value or "").strip())
+    return bool(addr and "@" in addr and "." in addr.split("@", 1)[1])
+
+
+def validate_smtp_config(config):
+    """Validate SMTP configuration without exposing credential values."""
     problems = []
 
-    if not str(config.get("MAIL_SERVER") or "").strip():
-        problems.append("MAIL_SERVER is missing")
+    server = str(config.get("MAIL_SERVER") or "").strip()
+    if not server:
+        problems.append("MAIL_SERVER / SMTP_HOST is missing")
 
-    try:
-        port = int(config.get("MAIL_PORT") or 0)
-        if not (1 <= port <= 65535):
-            problems.append("MAIL_PORT must be between 1 and 65535")
-    except (TypeError, ValueError):
-        problems.append("MAIL_PORT must be a valid integer")
-        port = 0
+    raw_port = config.get("MAIL_PORT")
+    port = None
+    if isinstance(raw_port, bool):
+        problems.append("MAIL_PORT / SMTP_PORT must be a valid integer")
+    else:
+        try:
+            port = int(str(raw_port).strip())
+        except (TypeError, ValueError):
+            problems.append("MAIL_PORT / SMTP_PORT must be a valid integer")
+
+    if port is not None and not (1 <= port <= 65535):
+        problems.append("MAIL_PORT / SMTP_PORT must be between 1 and 65535")
 
     if not isinstance(config.get("MAIL_USE_TLS"), bool):
         problems.append("MAIL_USE_TLS must be a boolean")
 
-    if not str(config.get("MAIL_USERNAME") or "").strip():
-        problems.append("MAIL_USERNAME is missing")
+    username = str(config.get("MAIL_USERNAME") or "").strip()
+    if not username:
+        problems.append("MAIL_USERNAME / SMTP_USERNAME is missing")
 
-    if not str(config.get("MAIL_PASSWORD") or "").strip():
-        problems.append("MAIL_PASSWORD is missing")
+    password = str(config.get("MAIL_PASSWORD") or "").strip()
+    if not password:
+        problems.append("MAIL_PASSWORD / SMTP_PASSWORD is missing")
+
+    sender = str(config.get("MAIL_FROM") or username).strip()
+    if sender and not _is_valid_email_addr(sender):
+        problems.append("Sender address (MAIL_FROM / MAIL_DEFAULT_SENDER) is invalid")
 
     admin_email = str(config.get("ADMIN_EMAIL") or "").strip()
-    if not admin_email or "@" not in admin_email:
+    if not _is_valid_email_addr(admin_email):
         problems.append("ADMIN_EMAIL is missing or invalid")
 
     return (len(problems) == 0), problems
+
+
+def get_email_warnings(config):
+    """Return non-blocking configuration warnings (e.g. non-16-char Gmail password)."""
+    warnings = []
+    server = str(config.get("MAIL_SERVER") or "").strip().lower()
+    password = str(config.get("MAIL_PASSWORD") or "").strip()
+    if "gmail.com" in server and password:
+        condensed = password.replace(" ", "")
+        if len(condensed) != 16 or not condensed.isalnum():
+            warnings.append(
+                "MAIL_PASSWORD / SMTP_PASSWORD does not look like a 16-character Gmail App Password."
+            )
+    return warnings
+
+
+def validate_email_config(config):
+    """Validate email delivery configuration (SMTP and/or Resend API)."""
+    provider = str(config.get("EMAIL_PROVIDER") or "auto").strip().lower()
+    has_resend = bool(str(config.get("RESEND_API_KEY") or "").strip())
+    smtp_ok, smtp_problems = validate_smtp_config(config)
+
+    if provider == "resend":
+        problems = []
+        if not has_resend:
+            problems.append("RESEND_API_KEY is missing")
+        admin_email = str(config.get("ADMIN_EMAIL") or "").strip()
+        if not _is_valid_email_addr(admin_email):
+            problems.append("ADMIN_EMAIL is missing or invalid")
+        resend_from = str(config.get("RESEND_FROM") or config.get("MAIL_FROM") or "").strip()
+        if resend_from and not _is_valid_email_addr(resend_from):
+            problems.append("RESEND_FROM / MAIL_DEFAULT_SENDER is invalid")
+        return (len(problems) == 0), problems
+
+    if smtp_ok:
+        return True, []
+
+    if provider == "auto" and has_resend:
+        admin_email = str(config.get("ADMIN_EMAIL") or "").strip()
+        if _is_valid_email_addr(admin_email):
+            return True, []
+
+    return False, smtp_problems
 
 
 def validate_config(config):

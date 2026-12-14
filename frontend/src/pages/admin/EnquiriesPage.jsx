@@ -18,6 +18,9 @@ export default function EnquiriesPage() {
   const [error, setError] = useState("");
   const [updatingId, setUpdatingId] = useState("");
   const [selectedEnquiry, setSelectedEnquiry] = useState(null);
+  const [emailDiag, setEmailDiag] = useState(null);
+  const [checkingEmail, setCheckingEmail] = useState(false);
+  const [emailDiagError, setEmailDiagError] = useState("");
 
   const loadEnquiries = useCallback(async () => {
     setLoading(true);
@@ -57,6 +60,21 @@ export default function EnquiriesPage() {
       setError(errorMessage(err, "Unable to update enquiry status."));
     } finally {
       setUpdatingId("");
+    }
+  }
+
+  async function checkEmailSetup() {
+    setCheckingEmail(true);
+    setEmailDiagError("");
+    try {
+      const response = await api.get("/admin/email-status", {
+        params: { verify: "true" },
+      });
+      setEmailDiag(response.data);
+    } catch (err) {
+      setEmailDiagError(errorMessage(err, "Unable to check email configuration."));
+    } finally {
+      setCheckingEmail(false);
     }
   }
 
@@ -116,6 +134,15 @@ export default function EnquiriesPage() {
         <div className="flex flex-wrap gap-2">
           <button
             type="button"
+            onClick={checkEmailSetup}
+            disabled={checkingEmail}
+            className="btn-secondary"
+          >
+            {checkingEmail ? "Checking Email..." : "Check Email Setup"}
+          </button>
+
+          <button
+            type="button"
             onClick={() => exportEnquiries(enquiries)}
             disabled={enquiries.length === 0}
             className="btn-primary"
@@ -137,6 +164,61 @@ export default function EnquiriesPage() {
       {error && (
         <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
           {error}
+        </div>
+      )}
+
+      {emailDiagError && (
+        <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+          {emailDiagError}
+        </div>
+      )}
+
+      {emailDiag && (
+        <div className="card space-y-3 border border-slate-200">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">
+                Email Delivery Diagnostics
+              </h2>
+              <p className="text-xs text-slate-500">
+                Provider mode: {emailDiag.email_provider} · SMTP:{" "}
+                {emailDiag.mail_server || "not set"}:{emailDiag.mail_port || "-"}
+                {emailDiag.mail_use_ssl ? " (SSL)" : emailDiag.mail_use_tls ? " (TLS)" : ""}
+                {" · "}Resend API:{" "}
+                {emailDiag.has_resend_api_key ? "Configured" : "Not configured"}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setEmailDiag(null)}
+              className="rounded px-2 py-0.5 text-sm text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              aria-label="Close email diagnostics"
+            >
+              ×
+            </button>
+          </div>
+
+          {emailDiag.smtp_check && (
+            <div
+              className={`rounded-lg border p-3 text-sm ${
+                emailDiag.smtp_check.ok
+                  ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                  : "border-amber-200 bg-amber-50 text-amber-900"
+              }`}
+            >
+              {emailDiag.smtp_check.ok
+                ? "Live SMTP connection and authentication succeeded."
+                : `SMTP check failed: ${emailDiag.smtp_check.error}`}
+            </div>
+          )}
+
+          {emailDiag.problems?.length > 0 && (
+            <ul className="list-disc space-y-1 pl-5 text-xs text-red-700">
+              {emailDiag.problems.map((problem) => (
+                <li key={problem}>{problem}</li>
+              ))}
+            </ul>
+          )}
         </div>
       )}
 
@@ -291,6 +373,35 @@ export default function EnquiriesPage() {
                   <p className="text-slate-500">Submitted on</p>
                   <p className="text-slate-800">
                     {formatDate(item.created_at)}
+                  </p>
+                </div>
+
+                <div>
+                  <p className="text-slate-500">Email notification</p>
+                  <p
+                    className={`font-medium ${
+                      item.email_status?.admin_notified
+                        ? "text-emerald-700"
+                        : item.email_status
+                        ? "text-amber-700"
+                        : "text-slate-600"
+                    }`}
+                  >
+                    {item.email_status
+                      ? item.email_status.admin_notified
+                        ? `Admin notified${
+                            item.email_status.admin_provider
+                              ? ` (${item.email_status.admin_provider.toUpperCase()})`
+                              : ""
+                          }${
+                            item.email_status.customer_confirmed
+                              ? " · Customer confirmed"
+                              : " · Customer email failed"
+                          }`
+                        : `Delivery failed: ${
+                            item.email_status.admin_error || "Check SMTP diagnostics"
+                          }`
+                      : "Not recorded"}
                   </p>
                 </div>
               </div>

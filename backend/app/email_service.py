@@ -1,25 +1,36 @@
-
 import html
 import logging
 import smtplib
 import socket
 from email.message import EmailMessage
+
+import requests
 from flask import current_app, g, has_app_context, has_request_context
 
-from .config import validate_email_config
+from .config import validate_email_config, validate_smtp_config
 
 logger = logging.getLogger(__name__)
 
+RESEND_API_URL = "https://api.resend.com/emails"
 
-def _set_last_email_error(message):
+
+def _set_last_email_meta(error=None, provider=None):
     if has_request_context() or has_app_context():
-        g.last_email_error = message
+        g.last_email_error = error
+        g.last_email_provider = provider
 
 
 def get_last_email_error():
     """Return the most recent safe, secret-free email error in the current context."""
     if has_request_context() or has_app_context():
         return getattr(g, "last_email_error", None)
+    return None
+
+
+def get_last_email_provider():
+    """Return the provider ('smtp' or 'resend') used for the most recent email attempt."""
+    if has_request_context() or has_app_context():
+        return getattr(g, "last_email_provider", None)
     return None
 
 
@@ -36,19 +47,33 @@ def _classify_smtp_exception(exc, recipient_type):
     if isinstance(exc, smtplib.SMTPAuthenticationError):
         return (
             f"{recipient_type} SMTP authentication failed. "
-            "Check MAIL_USERNAME and Gmail App Password."
+            "Verify SMTP_USERNAME/MAIL_USERNAME and your 16-character Gmail App Password."
         )
+    if isinstance(exc, smtplib.SMTPSenderRefused):
+        return (
+            f"{recipient_type} sender address was rejected by the SMTP server. "
+            "Check MAIL_FROM / MAIL_DEFAULT_SENDER."
+        )
+    if isinstance(exc, ConnectionRefusedError):
+        return f"SMTP connection refused for {recipient_type}."
     if isinstance(exc, smtplib.SMTPConnectError):
         return f"Could not connect to SMTP server for {recipient_type}."
     if isinstance(exc, (TimeoutError, socket.timeout)):
         return (
             f"SMTP connection timed out for {recipient_type} "
-            "(the hosting provider may block outbound SMTP ports)."
+            "(Render Free hosting may block outbound SMTP ports 465/587)."
         )
     if isinstance(exc, OSError):
         detail = exc.strerror or type(exc).__name__
         return f"SMTP network error for {recipient_type}: {detail}."
     return f"SMTP error for {recipient_type}: {type(exc).__name__}."
+
+
+def _is_connection_blocked_error(exc):
+    return isinstance(
+        exc,
+        (TimeoutError, socket.timeout, ConnectionRefusedError, smtplib.SMTPConnectError, OSError),
+    ) and not isinstance(exc, (smtplib.SMTPAuthenticationError, smtplib.SMTPSenderRefused))
 
 
 def _open_smtp_and_login(config):
@@ -73,7 +98,7 @@ def _open_smtp_and_login(config):
 def verify_smtp_connection():
     """Verify SMTP configuration, connection, and authentication without sending email."""
     config = current_app.config
-    ok, problems = validate_email_config(config)
+    ok, problems = validate_smtp_config(config)
     if not ok:
         return {"ok": False, "error": "; ".join(problems)}
     try:
@@ -85,56 +110,148 @@ def verify_smtp_connection():
         return {"ok": False, "error": reason}
 
 
-def _send_email(msg, recipient_type):
+def _send_via_resend(to_email, subject, text_body, html_body, reply_to, recipient_type):
     config = current_app.config
-    _set_last_email_error(None)
+    api_key = str(config.get("RESEND_API_KEY") or "").strip()
+    if not api_key:
+        return False, "RESEND_API_KEY is missing."
 
-    ok, problems = validate_email_config(config)
-    if not ok:
-        reason = f"{recipient_type} email skipped: {'; '.join(problems)}"
+    sender = str(
+        config.get("RESEND_FROM")
+        or config.get("MAIL_FROM")
+        or "Product Enquiry AI <onboarding@resend.dev>"
+    ).strip()
+
+    payload = {
+        "from": sender,
+        "to": [to_email],
+        "subject": subject,
+        "text": text_body,
+        "html": html_body,
+    }
+    if reply_to:
+        payload["reply_to"] = reply_to
+
+    try:
+        resp = requests.post(
+            RESEND_API_URL,
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+            },
+            json=payload,
+            timeout=15,
+        )
+        if resp.ok:
+            logger.info("%s email sent via Resend to %s", recipient_type, to_email)
+            return True, None
+        reason = f"Resend API rejected {recipient_type} email (HTTP {resp.status_code})."
         logger.error("%s", reason)
-        _set_last_email_error(reason)
+        return False, reason
+    except requests.RequestException as exc:
+        reason = f"Resend API request failed for {recipient_type}: {type(exc).__name__}."
+        logger.error("%s", reason)
+        return False, reason
+
+
+def _build_email_message(to_email, sender, subject, text_body, html_body, reply_to=None):
+    msg = EmailMessage()
+    msg["Subject"] = subject
+    msg["From"] = sender
+    msg["To"] = to_email
+    if reply_to:
+        msg["Reply-To"] = reply_to
+    msg.set_content(text_body)
+    msg.add_alternative(html_body, subtype="html")
+    return msg
+
+
+def _send_email(msg, recipient_type, *, text_body=None, html_body=None):
+    """Send an email via SMTP, falling back to Resend HTTPS API if configured."""
+    config = current_app.config
+    _set_last_email_meta(error=None, provider=None)
+
+    provider = str(config.get("EMAIL_PROVIDER") or "auto").strip().lower()
+    has_resend = bool(str(config.get("RESEND_API_KEY") or "").strip())
+
+    if provider == "resend":
+        ok, err = _send_via_resend(
+            msg["To"],
+            msg["Subject"],
+            text_body or msg.get_content(),
+            html_body or text_body or "",
+            msg.get("Reply-To"),
+            recipient_type,
+        )
+        _set_last_email_meta(error=err, provider="resend" if ok else None)
+        return ok
+
+    smtp_ok, smtp_problems = validate_smtp_config(config)
+    if not smtp_ok:
+        if provider == "auto" and has_resend:
+            ok, err = _send_via_resend(
+                msg["To"],
+                msg["Subject"],
+                text_body or msg.get_content(),
+                html_body or text_body or "",
+                msg.get("Reply-To"),
+                recipient_type,
+            )
+            _set_last_email_meta(error=err, provider="resend" if ok else None)
+            return ok
+
+        reason = f"{recipient_type} email skipped: {'; '.join(smtp_problems)}"
+        logger.error("%s", reason)
+        _set_last_email_meta(error=reason, provider=None)
         return False
 
     try:
         with _open_smtp_and_login(config) as server:
             server.send_message(msg)
 
-        logger.info(
-            "%s email sent successfully to %s",
-            recipient_type,
-            msg["To"],
-        )
+        logger.info("%s email sent successfully via SMTP to %s", recipient_type, msg["To"])
+        _set_last_email_meta(error=None, provider="smtp")
         return True
 
     except Exception as exc:
         reason = _classify_smtp_exception(exc, recipient_type)
-        _set_last_email_error(reason)
         if isinstance(exc, smtplib.SMTPAuthenticationError):
             logger.error("%s", reason)
         else:
-            logger.exception("Failed to send %s email: %s", recipient_type, reason)
+            logger.exception("Failed to send %s email via SMTP: %s", recipient_type, reason)
+
+        if provider == "auto" and has_resend and _is_connection_blocked_error(exc):
+            logger.info("Falling back to Resend API for %s after SMTP connection failure.", recipient_type)
+            ok, resend_err = _send_via_resend(
+                msg["To"],
+                msg["Subject"],
+                text_body or msg.get_content(),
+                html_body or text_body or "",
+                msg.get("Reply-To"),
+                recipient_type,
+            )
+            if ok:
+                _set_last_email_meta(error=None, provider="resend")
+                return True
+            reason = f"{reason} Resend fallback also failed: {resend_err}"
+
+        _set_last_email_meta(error=reason, provider=None)
         return False
 
 
 def send_new_enquiry_notification(enquiry):
     config = current_app.config
-
     admin_email = str(config.get("ADMIN_EMAIL") or "").strip()
     sender = str(config.get("MAIL_FROM") or config.get("MAIL_USERNAME") or "").strip()
 
     if not admin_email:
-        logger.error("Admin email skipped: ADMIN_EMAIL is missing.")
+        reason = "Admin notification email skipped: ADMIN_EMAIL is missing."
+        logger.error("%s", reason)
+        _set_last_email_meta(error=reason, provider=None)
         return False
 
-    msg = EmailMessage()
-    msg["Subject"] = f"New Product Enquiry: {enquiry['product_name']}"
-    msg["From"] = sender
-    msg["To"] = admin_email
-    if enquiry.get("email"):
-        msg["Reply-To"] = enquiry["email"]
-
-    msg.set_content(
+    subject = f"New Product Enquiry: {enquiry['product_name']}"
+    text_body = (
         "A new product enquiry has been submitted.\n\n"
         f"Customer: {enquiry['customer_name']}\n"
         f"Product: {enquiry['product_name']}\n"
@@ -142,9 +259,7 @@ def send_new_enquiry_notification(enquiry):
         f"Phone: {enquiry['phone']}\n"
         f"Message: {enquiry['message']}\n"
     )
-
-    msg.add_alternative(
-        f"""
+    html_body = f"""
         <div style="font-family: Arial, sans-serif; color: #1e293b; max-width: 600px;">
           <h2 style="color: #7c3aed; margin-bottom: 12px;">New Product Enquiry</h2>
           <p>A customer has submitted a new enquiry on <strong>Product Enquiry AI</strong>.</p>
@@ -157,29 +272,32 @@ def send_new_enquiry_notification(enquiry):
           <p style="color: #64748b; margin-bottom: 4px;">Message:</p>
           <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px; white-space: pre-wrap;">{html.escape(str(enquiry['message']))}</div>
         </div>
-        """,
-        subtype="html",
-    )
+    """
 
-    return _send_email(msg, "Admin notification")
+    msg = _build_email_message(
+        admin_email,
+        sender or "noreply@localhost",
+        subject,
+        text_body,
+        html_body,
+        reply_to=enquiry.get("email"),
+    )
+    return _send_email(msg, "Admin notification", text_body=text_body, html_body=html_body)
 
 
 def send_customer_enquiry_confirmation(enquiry):
     config = current_app.config
-
     customer_email = str(enquiry.get("email", "")).strip()
     sender = str(config.get("MAIL_FROM") or config.get("MAIL_USERNAME") or "").strip()
 
     if not customer_email:
-        logger.error("Customer confirmation skipped: customer email is missing.")
+        reason = "Customer confirmation skipped: customer email is missing."
+        logger.error("%s", reason)
+        _set_last_email_meta(error=reason, provider=None)
         return False
 
-    msg = EmailMessage()
-    msg["Subject"] = f"Enquiry Received: {enquiry['product_name']}"
-    msg["From"] = sender
-    msg["To"] = customer_email
-
-    msg.set_content(
+    subject = f"Enquiry Received: {enquiry['product_name']}"
+    text_body = (
         f"Hello {enquiry['customer_name']},\n\n"
         "Thank you for contacting Product Enquiry AI!\n\n"
         "We have successfully received your product enquiry.\n\n"
@@ -189,9 +307,7 @@ def send_customer_enquiry_confirmation(enquiry):
         "Thank you,\n"
         "Product Enquiry AI Team"
     )
-
-    msg.add_alternative(
-        f"""
+    html_body = f"""
         <div style="font-family: Arial, sans-serif; color: #1e293b; max-width: 600px;">
           <h2 style="color: #7c3aed; margin-bottom: 12px;">We Received Your Enquiry</h2>
           <p>Hello {html.escape(str(enquiry['customer_name']))},</p>
@@ -200,8 +316,13 @@ def send_customer_enquiry_confirmation(enquiry):
           <p>Our team will review your enquiry and get back to you soon.</p>
           <p style="color: #64748b; font-size: 13px;">— Product Enquiry AI Team</p>
         </div>
-        """,
-        subtype="html",
-    )
+    """
 
-    return _send_email(msg, "Customer confirmation")
+    msg = _build_email_message(
+        customer_email,
+        sender or "noreply@localhost",
+        subject,
+        text_body,
+        html_body,
+    )
+    return _send_email(msg, "Customer confirmation", text_body=text_body, html_body=html_body)

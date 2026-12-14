@@ -139,4 +139,35 @@ expect(
 
     expect(exportEnquiries).toHaveBeenCalledWith(enquiries);
   });
+
+  it("checks email diagnostics via Check Email Setup button", async () => {
+    const user = userEvent.setup();
+    api.get.mockImplementation((url) => {
+      if (url === "/admin/email-status") {
+        return Promise.resolve({
+          data: {
+            configured: true,
+            email_provider: "auto",
+            mail_server: "smtp.gmail.com",
+            mail_port: 587,
+            mail_use_tls: true,
+            mail_use_ssl: false,
+            has_resend_api_key: false,
+            problems: [],
+            smtp_check: { ok: true, error: null },
+          },
+        });
+      }
+      return Promise.resolve({ data: { enquiries } });
+    });
+
+    render(<EnquiriesPage />);
+    await screen.findByText("Arun");
+
+    await user.click(screen.getByRole("button", { name: "Check Email Setup" }));
+
+    expect(
+      await screen.findByText("Live SMTP connection and authentication succeeded.")
+    ).toBeInTheDocument();
+  });
 });

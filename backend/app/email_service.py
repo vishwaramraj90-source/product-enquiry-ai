@@ -2,10 +2,25 @@
 import html
 import logging
 import smtplib
+import socket
 from email.message import EmailMessage
-from flask import current_app
+from flask import current_app, g, has_app_context, has_request_context
+
+from .config import validate_email_config
 
 logger = logging.getLogger(__name__)
+
+
+def _set_last_email_error(message):
+    if has_request_context() or has_app_context():
+        g.last_email_error = message
+
+
+def get_last_email_error():
+    """Return the most recent safe, secret-free email error in the current context."""
+    if has_request_context() or has_app_context():
+        return getattr(g, "last_email_error", None)
+    return None
 
 
 def _clean_smtp_password(server_host, raw_password):
@@ -17,29 +32,26 @@ def _clean_smtp_password(server_host, raw_password):
     return password
 
 
-def _send_email(msg, recipient_type):
-    config = current_app.config
-
-    required = [
-        "MAIL_SERVER",
-        "MAIL_PORT",
-        "MAIL_USERNAME",
-        "MAIL_PASSWORD",
-    ]
-
-    missing = [
-        key for key in required
-        if not config.get(key)
-    ]
-
-    if missing:
-        logger.error(
-            "%s email skipped. Missing SMTP settings: %s",
-            recipient_type,
-            ", ".join(missing),
+def _classify_smtp_exception(exc, recipient_type):
+    if isinstance(exc, smtplib.SMTPAuthenticationError):
+        return (
+            f"{recipient_type} SMTP authentication failed. "
+            "Check MAIL_USERNAME and Gmail App Password."
         )
-        return False
+    if isinstance(exc, smtplib.SMTPConnectError):
+        return f"Could not connect to SMTP server for {recipient_type}."
+    if isinstance(exc, (TimeoutError, socket.timeout)):
+        return (
+            f"SMTP connection timed out for {recipient_type} "
+            "(the hosting provider may block outbound SMTP ports)."
+        )
+    if isinstance(exc, OSError):
+        detail = exc.strerror or type(exc).__name__
+        return f"SMTP network error for {recipient_type}: {detail}."
+    return f"SMTP error for {recipient_type}: {type(exc).__name__}."
 
+
+def _open_smtp_and_login(config):
     server_host = str(config["MAIL_SERVER"]).strip()
     port = int(config["MAIL_PORT"])
     timeout = int(config.get("MAIL_TIMEOUT", 10))
@@ -48,15 +60,44 @@ def _send_email(msg, recipient_type):
     username = str(config["MAIL_USERNAME"]).strip()
     password = _clean_smtp_password(server_host, config["MAIL_PASSWORD"])
 
-    try:
-        smtp_cls = smtplib.SMTP_SSL if use_ssl else smtplib.SMTP
-        with smtp_cls(server_host, port, timeout=timeout) as server:
-            server.ehlo()
-            if use_tls:
-                server.starttls()
-                server.ehlo()
+    smtp_cls = smtplib.SMTP_SSL if use_ssl else smtplib.SMTP
+    server = smtp_cls(server_host, port, timeout=timeout)
+    server.ehlo()
+    if use_tls:
+        server.starttls()
+        server.ehlo()
+    server.login(username, password)
+    return server
 
-            server.login(username, password)
+
+def verify_smtp_connection():
+    """Verify SMTP configuration, connection, and authentication without sending email."""
+    config = current_app.config
+    ok, problems = validate_email_config(config)
+    if not ok:
+        return {"ok": False, "error": "; ".join(problems)}
+    try:
+        with _open_smtp_and_login(config):
+            return {"ok": True, "error": None}
+    except Exception as exc:
+        reason = _classify_smtp_exception(exc, "SMTP check")
+        logger.error("SMTP verification failed: %s", reason)
+        return {"ok": False, "error": reason}
+
+
+def _send_email(msg, recipient_type):
+    config = current_app.config
+    _set_last_email_error(None)
+
+    ok, problems = validate_email_config(config)
+    if not ok:
+        reason = f"{recipient_type} email skipped: {'; '.join(problems)}"
+        logger.error("%s", reason)
+        _set_last_email_error(reason)
+        return False
+
+    try:
+        with _open_smtp_and_login(config) as server:
             server.send_message(msg)
 
         logger.info(
@@ -66,18 +107,13 @@ def _send_email(msg, recipient_type):
         )
         return True
 
-    except smtplib.SMTPAuthenticationError:
-        logger.error(
-            "Failed to send %s email: SMTP authentication failed. Check MAIL_USERNAME and Gmail App Password.",
-            recipient_type,
-        )
-        return False
-    except Exception as e:
-        logger.exception(
-            "Failed to send %s email. Error: %s",
-            recipient_type,
-            str(e),
-        )
+    except Exception as exc:
+        reason = _classify_smtp_exception(exc, recipient_type)
+        _set_last_email_error(reason)
+        if isinstance(exc, smtplib.SMTPAuthenticationError):
+            logger.error("%s", reason)
+        else:
+            logger.exception("Failed to send %s email: %s", recipient_type, reason)
         return False
 
 

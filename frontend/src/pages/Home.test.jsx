@@ -67,8 +67,10 @@ describe("Customer Homepage", () => {
     expect(formatPrice).toHaveBeenCalledWith(899);
   });
 
-  it("shows an error when products cannot be loaded", async () => {
-    api.get.mockRejectedValue(new Error("Network error"));
+  it("shows an error when products cannot be loaded and retries on click", async () => {
+    const user = userEvent.setup();
+    api.get.mockRejectedValueOnce(new Error("Network error"));
+    api.get.mockResolvedValueOnce({ data: { products } });
 
     errorMessage.mockReturnValue("Unable to load products.");
 
@@ -77,6 +79,9 @@ describe("Customer Homepage", () => {
     expect(
       await screen.findByText("Unable to load products.")
     ).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("Wireless Headphones")).toBeInTheDocument();
   });
 
   it("filters products using the search box", async () => {

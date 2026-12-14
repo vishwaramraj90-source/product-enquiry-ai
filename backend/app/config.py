@@ -142,6 +142,37 @@ class Config:
     PRODUCT_CATEGORIES = PRODUCT_CATEGORIES
 
 
+def validate_email_config(config):
+    """Validate SMTP/email configuration without exposing credential values."""
+    problems = []
+
+    if not str(config.get("MAIL_SERVER") or "").strip():
+        problems.append("MAIL_SERVER is missing")
+
+    try:
+        port = int(config.get("MAIL_PORT") or 0)
+        if not (1 <= port <= 65535):
+            problems.append("MAIL_PORT must be between 1 and 65535")
+    except (TypeError, ValueError):
+        problems.append("MAIL_PORT must be a valid integer")
+        port = 0
+
+    if not isinstance(config.get("MAIL_USE_TLS"), bool):
+        problems.append("MAIL_USE_TLS must be a boolean")
+
+    if not str(config.get("MAIL_USERNAME") or "").strip():
+        problems.append("MAIL_USERNAME is missing")
+
+    if not str(config.get("MAIL_PASSWORD") or "").strip():
+        problems.append("MAIL_PASSWORD is missing")
+
+    admin_email = str(config.get("ADMIN_EMAIL") or "").strip()
+    if not admin_email or "@" not in admin_email:
+        problems.append("ADMIN_EMAIL is missing or invalid")
+
+    return (len(problems) == 0), problems
+
+
 def validate_config(config):
     """Validate application configuration."""
 

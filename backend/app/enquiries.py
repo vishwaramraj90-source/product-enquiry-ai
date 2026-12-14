@@ -4,14 +4,17 @@ import logging
 from datetime import datetime, timezone, timedelta
 
 from bson import ObjectId
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, current_app, jsonify, request
 
 from .auth import admin_required
+from .config import validate_email_config
 from .db import get_db
 from .validation import is_valid_object_id
 from .email_service import (
+    get_last_email_error,
     send_new_enquiry_notification,
     send_customer_enquiry_confirmation,
+    verify_smtp_connection,
 )
 
 logger = logging.getLogger(__name__)
@@ -130,12 +133,20 @@ def create_enquiry():
     logger.info("Enquiry %s saved for product %s", doc["_id"], product_id)
 
     admin_sent = bool(send_new_enquiry_notification(doc))
+    admin_error = None if admin_sent else (get_last_email_error() or "Admin email notification failed.")
+
     customer_sent = bool(send_customer_enquiry_confirmation(doc))
+    customer_error = None if customer_sent else (get_last_email_error() or "Customer confirmation email failed.")
 
     email_status = {
         "admin_notified": admin_sent,
         "customer_confirmed": customer_sent,
     }
+    if admin_error:
+        email_status["admin_error"] = admin_error
+    if customer_error:
+        email_status["customer_error"] = customer_error
+
     db.enquiries.update_one(
         {"_id": doc["_id"]},
         {"$set": {"email_status": email_status}},
@@ -156,7 +167,11 @@ def create_enquiry():
                 "Your enquiry was submitted, but we could not send a confirmation email to your address."
             )
     else:
-        logger.warning("Enquiry %s saved but admin email notification failed.", doc["_id"])
+        logger.warning(
+            "Enquiry %s saved but admin email notification failed: %s",
+            doc["_id"],
+            admin_error,
+        )
         response_body["message"] = (
             "Your enquiry was saved, but the email notification could not be sent right now."
         )
@@ -165,6 +180,28 @@ def create_enquiry():
         )
 
     return jsonify(response_body), 201
+
+
+# Admin checks email configuration / SMTP health without exposing secrets
+@bp.route("/api/admin/email-status", methods=["GET"])
+@admin_required
+def email_status_check():
+    cfg = current_app.config
+    ok, problems = validate_email_config(cfg)
+    payload = {
+        "configured": ok,
+        "problems": problems,
+        "mail_server": cfg.get("MAIL_SERVER") or None,
+        "mail_port": cfg.get("MAIL_PORT"),
+        "mail_use_tls": bool(cfg.get("MAIL_USE_TLS")),
+        "mail_use_ssl": bool(cfg.get("MAIL_USE_SSL")) or cfg.get("MAIL_PORT") == 465,
+        "has_mail_username": bool(cfg.get("MAIL_USERNAME")),
+        "has_mail_password": bool(cfg.get("MAIL_PASSWORD")),
+        "has_admin_email": bool(cfg.get("ADMIN_EMAIL")),
+    }
+    if request.args.get("verify", "").lower() == "true":
+        payload["smtp_check"] = verify_smtp_connection()
+    return jsonify(payload), 200
 
 
 # Admin views all enquiries

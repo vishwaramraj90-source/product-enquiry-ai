@@ -1,7 +1,10 @@
 from types import SimpleNamespace
+import smtplib
 
+from app.config import validate_email_config
 from app.email_service import (
     _clean_smtp_password,
+    get_last_email_error,
     send_customer_enquiry_confirmation,
     send_new_enquiry_notification,
 )
@@ -122,3 +125,87 @@ def test_ai_assistant_returns_cloudinary_image_url(app, client, auth_headers, mo
         body["products"][0]["image_url"]
         == "https://res.cloudinary.com/hjz7hkxj/image/upload/v1797080326/0b2fe0d961ee4b9e816199dfa227a9ac.png"
     )
+
+
+def test_validate_email_config_catches_missing_and_invalid_fields():
+    ok, problems = validate_email_config({
+        "MAIL_SERVER": "",
+        "MAIL_PORT": 0,
+        "MAIL_USE_TLS": True,
+        "MAIL_USERNAME": "",
+        "MAIL_PASSWORD": "",
+        "ADMIN_EMAIL": "bad-email",
+    })
+    assert ok is False
+    assert len(problems) >= 5
+
+    ok2, problems2 = validate_email_config({
+        "MAIL_SERVER": "smtp.gmail.com",
+        "MAIL_PORT": 587,
+        "MAIL_USE_TLS": True,
+        "MAIL_USERNAME": "store@example.com",
+        "MAIL_PASSWORD": "secret",
+        "ADMIN_EMAIL": "admin@example.com",
+    })
+    assert ok2 is True
+    assert problems2 == []
+
+
+def test_smtp_auth_error_records_safe_diagnostic_without_exposing_password(app, monkeypatch):
+    class AuthFailSMTP:
+        def __init__(self, host, port, timeout=None):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def ehlo(self):
+            pass
+
+        def starttls(self):
+            pass
+
+        def login(self, user, password):
+            raise smtplib.SMTPAuthenticationError(535, b"Bad credentials")
+
+    monkeypatch.setattr("app.email_service.smtplib.SMTP", AuthFailSMTP)
+
+    enquiry = {
+        "customer_name": "Arun",
+        "product_name": "Wireless Mouse",
+        "email": "arun@example.com",
+        "phone": "9876543210",
+        "message": "Interested",
+    }
+
+    with app.app_context():
+        app.config["MAIL_SERVER"] = "smtp.gmail.com"
+        app.config["MAIL_PORT"] = 587
+        app.config["MAIL_USE_TLS"] = True
+        app.config["MAIL_USERNAME"] = "store@example.com"
+        app.config["MAIL_PASSWORD"] = "super-secret-app-password"
+        app.config["ADMIN_EMAIL"] = "admin@example.com"
+
+        assert send_new_enquiry_notification(enquiry) is False
+        err = get_last_email_error()
+        assert "authentication failed" in err.lower()
+        assert "super-secret-app-password" not in err
+
+
+def test_admin_email_status_endpoint_hides_secrets(app, client, auth_headers):
+    app.config["MAIL_SERVER"] = "smtp.gmail.com"
+    app.config["MAIL_PORT"] = 587
+    app.config["MAIL_USE_TLS"] = True
+    app.config["MAIL_USERNAME"] = "store@example.com"
+    app.config["MAIL_PASSWORD"] = "super-secret-app-password"
+    app.config["ADMIN_EMAIL"] = "admin@example.com"
+
+    res = client.get("/api/admin/email-status", headers=auth_headers)
+    assert res.status_code == 200
+    body = res.get_json()
+    assert body["configured"] is True
+    assert body["has_mail_password"] is True
+    assert "super-secret-app-password" not in res.get_data(as_text=True)

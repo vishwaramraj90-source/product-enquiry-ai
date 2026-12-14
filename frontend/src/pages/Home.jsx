@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, errorMessage, formatPrice } from "../lib/api";
 import Chatbot from "../components/Chatbot";
@@ -53,21 +53,23 @@ export default function Home() {
   const [submitResult, setSubmitResult] = useState(null);
   const [formError, setFormError] = useState("");
 
+  const loadProducts = useCallback(async () => {
+    setLoading(true);
+    setLoadError("");
+    try {
+      const response = await api.get("/products");
+      setProducts(response.data.products || []);
+    } catch (error) {
+      setLoadError(errorMessage(error, "Unable to load products."));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
   // Load products
   useEffect(() => {
-    async function loadProducts() {
-      try {
-        const response = await api.get("/products");
-        setProducts(response.data.products || []);
-      } catch (error) {
-        setLoadError(errorMessage(error, "Unable to load products."));
-      } finally {
-        setLoading(false);
-      }
-    }
-
     loadProducts();
-  }, []);
+  }, [loadProducts]);
 
   // Close open modals on Escape
   useEffect(() => {
@@ -390,7 +392,14 @@ export default function Home() {
         {/* ERROR */}
         {loadError && (
           <div className="rounded-xl border border-red-200 bg-red-50 p-5 text-center text-sm text-red-700">
-            {loadError}
+            <p>{loadError}</p>
+            <button
+              type="button"
+              onClick={loadProducts}
+              className="btn-secondary mt-3"
+            >
+              Retry
+            </button>
           </div>
         )}
 

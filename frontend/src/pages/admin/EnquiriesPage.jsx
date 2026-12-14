@@ -401,7 +401,7 @@ export default function EnquiriesPage() {
                     {selectedEnquiry.email_status
                       ? selectedEnquiry.email_status.admin_notified
                         ? "Admin notified"
-                        : "Delivery failed"
+                        : selectedEnquiry.email_status.admin_error || "Delivery failed"
                       : "Not recorded"}
                   </p>
                 </div>

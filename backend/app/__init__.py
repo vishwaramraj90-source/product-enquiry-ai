@@ -1,9 +1,11 @@
 
+import logging
+
 from flask import Flask, jsonify
 from flask_cors import CORS
 
 from .auth import bp as auth_bp
-from .config import Config, validate_config
+from .config import Config, validate_config, validate_email_config
 from .db import init_db
 from .products import bp as products_bp
 from .enquiries import bp as enquiries_bp
@@ -16,6 +18,18 @@ def create_app(config_class=Config, mongo_client=None):
 
     app.config.from_object(config_class)
     validate_config(app.config)
+
+    if not app.config.get("TESTING"):
+        logging.basicConfig(
+            level=logging.INFO,
+            format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
+        )
+        email_ok, email_problems = validate_email_config(app.config)
+        if not email_ok:
+            app.logger.warning(
+                "Email notifications are not fully configured: %s",
+                "; ".join(email_problems),
+            )
 
     # Request body limit
     app.config["MAX_CONTENT_LENGTH"] = (
@@ -41,7 +55,15 @@ def create_app(config_class=Config, mongo_client=None):
     app.register_blueprint(enquiries_bp)
     app.register_blueprint(ai_bp)
 
-    # Health check
+    # Root & health checks
+    @app.route("/", methods=["GET"])
+    def root_status():
+        return jsonify({
+            "status": "ok",
+            "service": "product-enquiry-ai",
+            "health": "/api/health",
+        }), 200
+
     @app.route("/api/health", methods=["GET"])
     def health():
         return jsonify({

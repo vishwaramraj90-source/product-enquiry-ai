@@ -5,7 +5,20 @@ import { ALLOWED_IMAGE_TYPES, CATEGORIES, MAX_IMAGE_MB } from "../../lib/constan
 import Alert from "../../components/Alert";
 import ProductImage from "../../components/ProductImage";
 
-const EMPTY = { name: "", description: "", category: "", price: "", stock: "", image_url: "" };
+const EMPTY = {
+  name: "",
+  brand: "",
+  model_number: "",
+  description: "",
+  category: "",
+  price: "",
+  mrp: "",
+  rating: "",
+  variants: "Standard",
+  is_trending: false,
+  stock: "",
+  image_url: "",
+};
 
 function isValidHttpUrl(raw) {
   try {
@@ -86,9 +99,15 @@ export default function ProductFormPage() {
         const externalUrl = p.image_url && /^https?:\/\//i.test(p.image_url) ? p.image_url : "";
         setValues({
           name: p.name,
+          brand: p.brand || "",
+          model_number: p.model_number || "",
           description: p.description || "",
           category: p.category,
           price: String(p.price),
+          mrp: p.mrp ? String(p.mrp) : "",
+          rating: p.rating != null ? String(p.rating) : "",
+          variants: Array.isArray(p.variants) && p.variants.length ? p.variants.join(", ") : "Standard",
+          is_trending: Boolean(p.is_trending),
           stock: String(p.stock),
           image_url: externalUrl,
         });
@@ -130,9 +149,15 @@ export default function ProductFormPage() {
 
     const body = new FormData();
     body.append("name", values.name.trim());
+    body.append("brand", values.brand.trim());
+    body.append("model_number", values.model_number.trim());
     body.append("description", values.description.trim());
     body.append("category", values.category);
     body.append("price", values.price.trim());
+    if (values.mrp.trim()) body.append("mrp", values.mrp.trim());
+    if (values.rating.trim()) body.append("rating", values.rating.trim());
+    body.append("variants", values.variants.trim());
+    body.append("is_trending", String(Boolean(values.is_trending)));
     body.append("stock", String(values.stock).trim());
     if (imageFile) {
       body.append("image", imageFile);
@@ -203,6 +228,40 @@ export default function ProductFormPage() {
           <Field id="stock" label="Stock quantity" error={fieldErrors.stock}>
             <input id="stock" name="stock" inputMode="numeric" className="input" value={values.stock} onChange={updateField} disabled={submitting} />
           </Field>
+
+          <Field id="brand" label="Brand (optional)" error={fieldErrors.brand}>
+            <input id="brand" name="brand" className="input" value={values.brand} onChange={updateField} disabled={submitting} />
+          </Field>
+
+          <Field id="model_number" label="Model number (optional)" error={fieldErrors.model_number}>
+            <input id="model_number" name="model_number" className="input" value={values.model_number} onChange={updateField} disabled={submitting} />
+          </Field>
+
+          <Field id="mrp" label="MRP ₹ (optional)" error={fieldErrors.mrp}>
+            <input id="mrp" name="mrp" inputMode="decimal" className="input" value={values.mrp} onChange={updateField} disabled={submitting} />
+          </Field>
+
+          <Field id="rating" label="Rating 0-5 (optional)" error={fieldErrors.rating}>
+            <input id="rating" name="rating" inputMode="decimal" className="input" value={values.rating} onChange={updateField} disabled={submitting} />
+          </Field>
+
+          <div className="sm:col-span-2">
+            <Field id="variants" label="Variants (comma-separated, e.g. Black, Silver)" error={fieldErrors.variants}>
+              <input id="variants" name="variants" className="input" value={values.variants} onChange={updateField} disabled={submitting} />
+            </Field>
+          </div>
+
+          <div className="sm:col-span-2">
+            <label className="flex items-center gap-2 text-sm font-medium text-slate-700">
+              <input
+                type="checkbox"
+                checked={Boolean(values.is_trending)}
+                onChange={(e) => setValues((v) => ({ ...v, is_trending: e.target.checked }))}
+                disabled={submitting}
+              />
+              Feature in Trending Deals
+            </label>
+          </div>
 
           <Field id="image" label={isEdit ? "Replace image file (optional)" : "Product image"} error={fieldErrors.image}>
             <input ref={fileInputRef} id="image" type="file" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" onChange={handleImageChange} disabled={submitting} className="block w-full text-sm text-slate-600 file:mr-3 file:rounded-lg file:border-0 file:bg-violet-50 file:px-3 file:py-2 file:font-semibold file:text-brand hover:file:bg-violet-100" />

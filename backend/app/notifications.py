@@ -43,7 +43,7 @@ def create_customer_token(email):
 
 
 def customer_required(view):
-    """Protect customer notification/enquiry routes with a scoped customer JWT."""
+    """Protect customer/user notification routes with a scoped customer or user JWT."""
 
     @wraps(view)
     def wrapper(*args, **kwargs):
@@ -63,11 +63,19 @@ def customer_required(view):
         except jwt.InvalidTokenError:
             return jsonify({"error": "Invalid customer token."}), 401
 
-        if claims.get("role") != "customer" or claims.get("sub") != CUSTOMER_SUBJECT:
-            return jsonify({"error": "Customer access required."}), 403
+        role = claims.get("role")
+        if role == "customer" and claims.get("sub") == CUSTOMER_SUBJECT:
+            g.customer_claims = claims
+            return view(*args, **kwargs)
 
-        g.customer_claims = claims
-        return view(*args, **kwargs)
+        if role == "user":
+            jti = claims.get("jti")
+            if jti and get_db().revoked_tokens.find_one({"jti": jti}):
+                return jsonify({"error": "Session has been logged out."}), 401
+            g.customer_claims = claims
+            return view(*args, **kwargs)
+
+        return jsonify({"error": "Customer access required."}), 403
 
     return wrapper
 

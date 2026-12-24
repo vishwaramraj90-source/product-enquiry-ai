@@ -154,9 +154,23 @@ class Config:
         if MAIL_FROM
         and parseaddr(MAIL_FROM)[1].split("@")[-1].lower()
         not in {"gmail.com", "googlemail.com", "yahoo.com", "outlook.com", "hotmail.com", "live.com", "icloud.com"}
-        else "Product Enquiry AI <onboarding@resend.dev>"
+        else "PricePilot AI <onboarding@resend.dev>"
     )
     IS_RENDER = bool(os.getenv("RENDER") or os.getenv("RENDER_SERVICE_ID"))
+
+    # Shopping Platform Partner / Affiliate API Credentials (never scraped)
+    AMAZON_PAAPI_KEY = os.getenv("AMAZON_PAAPI_KEY", "").strip()
+    AMAZON_PAAPI_SECRET = os.getenv("AMAZON_PAAPI_SECRET", "").strip()
+    AMAZON_PARTNER_TAG = os.getenv("AMAZON_PARTNER_TAG", "").strip()
+    FLIPKART_AFFILIATE_ID = os.getenv("FLIPKART_AFFILIATE_ID", "").strip()
+    FLIPKART_AFFILIATE_TOKEN = os.getenv("FLIPKART_AFFILIATE_TOKEN", "").strip()
+    MEESHO_PARTNER_API_KEY = os.getenv("MEESHO_PARTNER_API_KEY", "").strip()
+    MYNTRA_PARTNER_API_KEY = os.getenv("MYNTRA_PARTNER_API_KEY", "").strip()
+
+    # Security & Rate Limiting
+    RATE_LIMIT_ENABLED = _bool_env("RATE_LIMIT_ENABLED", default=True)
+    PRICE_ALERT_INTERVAL_SECONDS = _int_env("PRICE_ALERT_INTERVAL_SECONDS", 300)
+    ENABLE_BACKGROUND_SCHEDULER = _bool_env("ENABLE_BACKGROUND_SCHEDULER", default=False)
 
     # Frontend CORS
     CORS_ORIGINS = [

@@ -1,15 +1,23 @@
-
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import Home from "./Home";
 import { api, errorMessage, formatPrice } from "../lib/api";
 
+vi.mock("../auth/AuthContext", () => ({
+  useAuth: () => ({
+    isUserAuthenticated: false,
+    user: null,
+    userLogout: vi.fn(),
+  }),
+}));
+
 vi.mock("../lib/api", () => ({
   api: {
     get: vi.fn(),
     post: vi.fn(),
+    delete: vi.fn(),
   },
   errorMessage: vi.fn(),
   formatPrice: vi.fn((value) => `₹${value}`),
@@ -18,6 +26,12 @@ vi.mock("../lib/api", () => ({
 
 vi.mock("../components/Chatbot", () => ({
   default: () => null,
+}));
+
+vi.mock("../components/CustomerNotificationBell", () => ({
+  default: () => null,
+  CUSTOMER_TOKEN_KEY: "pea_customer_token",
+  CUSTOMER_TOKEN_EVENT: "pea:customer-token",
 }));
 
 const products = [
@@ -50,18 +64,17 @@ function renderHome() {
 describe("Customer Homepage", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    api.get.mockResolvedValue({
-      data: { products },
+    api.get.mockImplementation((url) => {
+      if (url === "/products") return Promise.resolve({ data: { products } });
+      if (url === "/deals") return Promise.resolve({ data: { deals: [] } });
+      return Promise.resolve({ data: {} });
     });
   });
 
   it("displays products after loading", async () => {
     renderHome();
 
-    expect(
-      await screen.findByText("Wireless Headphones")
-    ).toBeInTheDocument();
-
+    expect(await screen.findByText("Wireless Headphones")).toBeInTheDocument();
     expect(screen.getByText("Wireless Mouse")).toBeInTheDocument();
     expect(formatPrice).toHaveBeenCalledWith(2499);
     expect(formatPrice).toHaveBeenCalledWith(899);
@@ -70,15 +83,13 @@ describe("Customer Homepage", () => {
   it("shows an error when products cannot be loaded and retries on click", async () => {
     const user = userEvent.setup();
     api.get.mockRejectedValueOnce(new Error("Network error"));
-    api.get.mockResolvedValueOnce({ data: { products } });
+    api.get.mockResolvedValue({ data: { products } });
 
     errorMessage.mockReturnValue("Unable to load products.");
 
     renderHome();
 
-    expect(
-      await screen.findByText("Unable to load products.")
-    ).toBeInTheDocument();
+    expect(await screen.findByText("Unable to load products.")).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByText("Wireless Headphones")).toBeInTheDocument();
@@ -88,13 +99,9 @@ describe("Customer Homepage", () => {
     const user = userEvent.setup();
 
     renderHome();
-
     await screen.findByText("Wireless Headphones");
 
-    await user.type(
-      screen.getByPlaceholderText("Search products..."),
-      "Mouse"
-    );
+    await user.type(screen.getByPlaceholderText("Search products..."), "Mouse");
 
     expect(screen.getByText("Wireless Mouse")).toBeInTheDocument();
     expect(screen.queryByText("Wireless Headphones")).not.toBeInTheDocument();
@@ -104,7 +111,6 @@ describe("Customer Homepage", () => {
     const user = userEvent.setup();
 
     renderHome();
-
     await screen.findByText("Wireless Headphones");
 
     await user.click(screen.getByRole("button", { name: "Electronics" }));
@@ -123,38 +129,19 @@ describe("Customer Homepage", () => {
     });
 
     renderHome();
-
     await screen.findByText("Wireless Headphones");
 
-    await user.click(
-      screen.getAllByRole("button", { name: "Send Enquiry" })[0]
-    );
+    await user.click(screen.getAllByRole("button", { name: "Send Enquiry" })[0]);
 
+    await user.type(screen.getByPlaceholderText("Enter your name"), "Test Customer");
+    await user.type(screen.getByPlaceholderText("you@example.com"), "customer@example.com");
+    await user.type(screen.getByPlaceholderText("Enter your phone number"), "9876543210");
     await user.type(
-      screen.getByPlaceholderText("Enter your name"),
-      "Test Customer"
-    );
-
-    await user.type(
-      screen.getByPlaceholderText("you@example.com"),
-      "customer@example.com"
-    );
-
-    await user.type(
-      screen.getByPlaceholderText("Enter your phone number"),
-      "9876543210"
-    );
-
-    await user.type(
-      screen.getByPlaceholderText(
-        "What would you like to know about this product?"
-      ),
+      screen.getByPlaceholderText("What would you like to know about this product?"),
       "Please share more details."
     );
 
-    await user.click(
-      screen.getByRole("button", { name: "Submit Enquiry" })
-    );
+    await user.click(screen.getByRole("button", { name: "Submit Enquiry" }));
 
     await waitFor(() => {
       expect(api.post).toHaveBeenCalledWith("/enquiries", {
@@ -167,33 +154,17 @@ describe("Customer Homepage", () => {
     });
 
     expect(
-      await screen.findByText(
-        "Your enquiry has been submitted successfully."
-      )
+      await screen.findByText("Your enquiry has been submitted successfully.")
     ).toBeInTheDocument();
   });
 
-  it("opens product details modal and transitions to enquiry form", async () => {
+  it("allows selecting products into comparison tray", async () => {
     const user = userEvent.setup();
     renderHome();
 
     await screen.findByText("Wireless Headphones");
-    await user.click(screen.getAllByRole("button", { name: "Details" })[0]);
-
-    const dialog = screen.getByRole("dialog");
-    expect(
-      within(dialog).getByText("Premium wireless headphones")
-    ).toBeInTheDocument();
-    expect(
-      within(dialog).getByRole("button", { name: "Close product details" })
-    ).toBeInTheDocument();
-
-    await user.click(
-      within(dialog).getByRole("button", { name: "Send Enquiry" })
-    );
-    expect(
-      screen.getByRole("button", { name: "Submit Enquiry" })
-    ).toBeInTheDocument();
+    await user.click(screen.getAllByRole("button", { name: "+ Compare" })[0]);
+    expect(screen.getByText("1 selected for comparison")).toBeInTheDocument();
   });
 
   it("validates enquiry fields before submitting", async () => {
@@ -201,14 +172,10 @@ describe("Customer Homepage", () => {
     renderHome();
 
     await screen.findByText("Wireless Headphones");
-    await user.click(
-      screen.getAllByRole("button", { name: "Send Enquiry" })[0]
-    );
+    await user.click(screen.getAllByRole("button", { name: "Send Enquiry" })[0]);
     await user.click(screen.getByRole("button", { name: "Submit Enquiry" }));
 
     expect(api.post).not.toHaveBeenCalled();
-    expect(
-      screen.getByText("Enter your name (1–100 characters).")
-    ).toBeInTheDocument();
+    expect(screen.getByText("Enter your name (1–100 characters).")).toBeInTheDocument();
   });
 });

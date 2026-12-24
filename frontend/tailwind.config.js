@@ -4,8 +4,16 @@ export default {
   theme: {
     extend: {
       colors: {
-        navy: "#0B1F3A",
-        brand: "#7C3AED",
+        navy: "#0F172A",
+        brand: {
+          DEFAULT: "#7C3AED",
+          light: "#EDE9FE",
+          dark: "#5B21B6",
+        },
+        accent: "#6366F1",
+      },
+      boxShadow: {
+        soft: "0 10px 30px -12px rgba(124, 58, 237, 0.18)",
       },
     },
   },

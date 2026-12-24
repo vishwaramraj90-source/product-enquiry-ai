@@ -42,6 +42,61 @@ def _decode_token(token):
     )
 
 
+def create_user_token(user):
+    """Issue a JWT access token for a registered PricePilot AI shopper."""
+    now = datetime.now(timezone.utc)
+    expires = now + timedelta(hours=current_app.config["JWT_EXPIRES_HOURS"])
+    payload = {
+        "sub": user["user_id"],
+        "user_id": user["user_id"],
+        "email": user["email"],
+        "name": user["name"],
+        "role": user.get("role", "user"),
+        "jti": uuid.uuid4().hex,
+        "iat": now,
+        "exp": expires,
+    }
+    token = jwt.encode(
+        payload,
+        current_app.config["JWT_SECRET_KEY"],
+        algorithm=current_app.config["JWT_ALGORITHM"],
+    )
+    return token, payload
+
+
+def user_required(view):
+    """Protect user routes. Accepts valid authenticated shopper or admin tokens."""
+
+    @wraps(view)
+    def wrapper(*args, **kwargs):
+        header = request.headers.get("Authorization", "")
+        if not header.startswith("Bearer "):
+            return _error("Authentication required.", 401)
+        token = header[len("Bearer "):].strip()
+        try:
+            claims = _decode_token(token)
+        except jwt.ExpiredSignatureError:
+            return _error("Session expired. Please log in again.", 401)
+        except jwt.InvalidTokenError:
+            return _error("Invalid token.", 401)
+
+        if claims.get("role") not in ("user", "admin"):
+            return _error("User access required.", 403)
+        if get_db().revoked_tokens.find_one({"jti": claims["jti"]}):
+            return _error("Session has been logged out.", 401)
+
+        if claims.get("role") == "user":
+            user_doc = get_db().users.find_one({"user_id": claims.get("user_id")})
+            if not user_doc or user_doc.get("status", "active") != "active":
+                return _error("Account is inactive or unavailable.", 401)
+            g.current_user = user_doc
+
+        g.user_claims = claims
+        return view(*args, **kwargs)
+
+    return wrapper
+
+
 def admin_required(view):
     """Protects an admin API. Checks signature, expiry, role, and whether the token was logged out."""
 

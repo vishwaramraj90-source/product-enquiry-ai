@@ -8,8 +8,14 @@ const navItems = [
   { to: "/admin/dashboard", label: "Dashboard" },
   { to: "/admin/products", label: "Products" },
   { to: "/admin/products/add", label: "Add product" },
+  { to: "/admin/prices", label: "Price Management" },
+  { to: "/admin/platforms", label: "Platforms" },
+  { to: "/admin/users", label: "Users" },
   { to: "/admin/enquiries", label: "Enquiries" },
   { to: "/admin/notifications", label: "Notifications" },
+  { to: "/admin/analytics", label: "Analytics" },
+  { to: "/admin/integrations", label: "API Status" },
+  { to: "/admin/settings", label: "Settings" },
 ];
 
 export default function AdminLayout() {
@@ -31,7 +37,7 @@ export default function AdminLayout() {
   const sidebar = (
     <nav className="flex h-full flex-col bg-navy text-white">
       <div className="px-6 py-6">
-        <p className="text-lg font-bold">Product Enquiry AI</p>
+        <p className="text-lg font-bold">PricePilot AI</p>
         <p className="text-xs text-slate-300">Admin console</p>
       </div>
 

@@ -11,6 +11,10 @@ from .products import bp as products_bp
 from .enquiries import bp as enquiries_bp
 from .ai_assistant import bp as ai_bp
 from .notifications import bp as notifications_bp
+from .users import bp as users_bp
+from .comparison import bp as comparison_bp
+from .wishlist_alerts import bp as wishlist_alerts_bp, start_price_alert_scheduler
+from .admin_extra import bp as admin_extra_bp
 
 
 def create_app(config_class=Config, mongo_client=None):
@@ -56,13 +60,20 @@ def create_app(config_class=Config, mongo_client=None):
     app.register_blueprint(enquiries_bp)
     app.register_blueprint(ai_bp)
     app.register_blueprint(notifications_bp)
+    app.register_blueprint(users_bp)
+    app.register_blueprint(comparison_bp)
+    app.register_blueprint(wishlist_alerts_bp)
+    app.register_blueprint(admin_extra_bp)
+
+    # Optional scheduled price alert monitor
+    start_price_alert_scheduler(app)
 
     # Root & health checks
     @app.route("/", methods=["GET"])
     def root_status():
         return jsonify({
             "status": "ok",
-            "service": "product-enquiry-ai",
+            "service": "pricepilot-ai",
             "health": "/api/health",
         }), 200
 
@@ -70,7 +81,7 @@ def create_app(config_class=Config, mongo_client=None):
     def health():
         return jsonify({
             "status": "ok",
-            "service": "product-enquiry-ai"
+            "service": "pricepilot-ai"
         }), 200
 
     # Error handlers

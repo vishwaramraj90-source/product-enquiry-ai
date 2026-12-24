@@ -549,15 +549,15 @@ def send_test_email():
     if not admin_email:
         return {"ok": False, "provider": None, "error": "ADMIN_EMAIL is not configured."}
 
-    subject = "Product Enquiry AI – Email Delivery Test"
+    subject = "PricePilot AI – Email Delivery Test"
     text_body = (
-        "This is a diagnostic test email from Product Enquiry AI.\n"
+        "This is a diagnostic test email from PricePilot AI.\n"
         "If you received this message, your production email delivery is working correctly."
     )
     html_body = (
         "<div style='font-family: Arial, sans-serif; color: #1e293b;'>"
         "<h2 style='color: #7c3aed;'>Email Delivery Test Successful</h2>"
-        "<p>Your <strong>Product Enquiry AI</strong> backend can successfully deliver emails.</p>"
+        "<p>Your <strong>PricePilot AI</strong> backend can successfully deliver emails.</p>"
         "</div>"
     )
     msg = _build_email_message(
@@ -573,3 +573,76 @@ def send_test_email():
         "provider": get_last_email_provider(),
         "error": None if sent else (get_last_email_error() or "Test email delivery failed."),
     }
+
+
+def send_welcome_email(user):
+    """Send welcome & registration confirmation email to a newly registered user."""
+    email = str(user.get("email") or "").strip()
+    if not email:
+        return False
+    config = current_app.config
+    sender = str(config.get("MAIL_FROM") or config.get("MAIL_USERNAME") or "").strip()
+    name = str(user.get("name") or "Shopper").strip()
+
+    subject = "Welcome to PricePilot AI – Smart Shopping Starts Here"
+    text_body = (
+        f"Hello {name},\n\n"
+        "Welcome to PricePilot AI! Your account has been created successfully.\n\n"
+        "You can now compare prices across stores, track price history, build your wishlist, "
+        "set target price alerts, and ask our AI Shopping Assistant.\n\n"
+        "— PricePilot AI Team"
+    )
+    html_body = f"""
+        <div style="font-family: Arial, sans-serif; color: #1e293b; max-width: 600px;">
+          <h2 style="color: #7c3aed; margin-bottom: 12px;">Welcome to PricePilot AI</h2>
+          <p>Hello {html.escape(name)},</p>
+          <p>Your <strong>PricePilot AI</strong> account is active. You can now save wishlists, set target price alerts, and get AI-powered deal insights.</p>
+          <p style="color: #64748b; font-size: 13px;">— PricePilot AI Team</p>
+        </div>
+    """
+    msg = _build_email_message(email, sender or "noreply@localhost", subject, text_body, html_body)
+    uid = str(user.get("user_id") or "")
+    return _send_email(
+        msg,
+        "Welcome email",
+        text_body=text_body,
+        html_body=html_body,
+        idempotency_key=f"welcome-{uid}" if uid else None,
+    )
+
+
+def send_price_alert_email(to_email, user_name, product_name, current_price, target_price, merchant_name=None, alert_id=None):
+    """Send target-price-reached or price-drop notification email."""
+    email = str(to_email or "").strip()
+    if not email:
+        return False
+    config = current_app.config
+    sender = str(config.get("MAIL_FROM") or config.get("MAIL_USERNAME") or "").strip()
+    merchant_label = f" on {merchant_name}" if merchant_name else ""
+
+    subject = f"Price Drop Alert: {product_name} is now ₹{current_price:,.2f}"
+    text_body = (
+        f"Hello {user_name or 'Shopper'},\n\n"
+        f"Great news! {product_name} has reached ₹{current_price:,.2f}{merchant_label}, "
+        f"meeting your target price of ₹{target_price:,.2f}.\n\n"
+        "Open PricePilot AI to compare verified offers before the price changes.\n\n"
+        "— PricePilot AI"
+    )
+    html_body = f"""
+        <div style="font-family: Arial, sans-serif; color: #1e293b; max-width: 600px;">
+          <h2 style="color: #7c3aed; margin-bottom: 12px;">Target Price Reached!</h2>
+          <p>Hello {html.escape(str(user_name or 'Shopper'))},</p>
+          <p><strong>{html.escape(str(product_name))}</strong> is now available for <strong>₹{current_price:,.2f}</strong>{html.escape(merchant_label)}.</p>
+          <p style="color: #64748b;">Your target price was ₹{target_price:,.2f}.</p>
+          <p style="color: #64748b; font-size: 13px;">— PricePilot AI</p>
+        </div>
+    """
+    msg = _build_email_message(email, sender or "noreply@localhost", subject, text_body, html_body)
+    idem = f"alert-{alert_id}-{current_price}" if alert_id else None
+    return _send_email(
+        msg,
+        "Price alert",
+        text_body=text_body,
+        html_body=html_body,
+        idempotency_key=idem,
+    )

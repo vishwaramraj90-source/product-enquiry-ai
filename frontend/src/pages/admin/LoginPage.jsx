@@ -40,7 +40,7 @@ export default function LoginPage() {
     <main className="flex min-h-screen items-center justify-center bg-navy px-4">
       <div className="w-full max-w-sm rounded-2xl bg-white p-8 shadow-xl">
         <h1 className="text-2xl font-bold text-slate-900">Admin sign in</h1>
-        <p className="mt-1 text-sm text-slate-500">Product Enquiry AI administration</p>
+        <p className="mt-1 text-sm text-slate-500">PricePilot AI administration</p>
 
         <form onSubmit={handleSubmit} className="mt-6 space-y-4" noValidate>
           <Alert type="error" message={error} />

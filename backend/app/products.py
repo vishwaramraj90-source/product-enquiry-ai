@@ -1,13 +1,15 @@
-
 import os
 import re
 from datetime import datetime, timezone
 
 from bson import ObjectId
-from flask import Blueprint, current_app, jsonify, request, send_from_directory
+from flask import Blueprint, current_app, g, jsonify, request, send_from_directory
 
 from .auth import admin_required
+from .comparison import get_product_offers_with_sync, record_price_snapshot, summarize_offers
 from .db import get_db
+from .platforms import sync_offers_for_product
+from .security import log_admin_activity
 from .uploads import (
     ImageUploadError,
     cleanup_image,
@@ -40,6 +42,11 @@ def _upload_folder():
 def _filters_from_request():
     search = request.args.get("search", "").strip()
     category = request.args.get("category", "").strip()
+    brand = request.args.get("brand", "").strip()
+    min_price = request.args.get("min_price", "").strip()
+    max_price = request.args.get("max_price", "").strip()
+    min_rating = request.args.get("min_rating", "").strip()
+
     query = {}
 
     if search:
@@ -50,24 +57,74 @@ def _filters_from_request():
         query["$or"] = [
             {"name": pattern},
             {"description": pattern},
+            {"brand": pattern},
+            {"model_number": pattern},
         ]
 
-    if category:
+    if category and category != "All":
         query["category"] = category[:60]
+
+    if brand and brand != "All":
+        query["brand"] = {"$regex": f"^{re.escape(brand[:60])}$", "$options": "i"}
+
+    price_filter = {}
+    if min_price:
+        try:
+            price_filter["$gte"] = float(min_price)
+        except ValueError:
+            pass
+    if max_price:
+        try:
+            price_filter["$lte"] = float(max_price)
+        except ValueError:
+            pass
+    if price_filter:
+        query["price"] = price_filter
+
+    if min_rating:
+        try:
+            query["rating"] = {"$gte": float(min_rating)}
+        except ValueError:
+            pass
 
     return query
 
 
-def _public_product(doc):
-    """Return product fields safe for customers."""
-    return {
+def _public_product(doc, offer_summary=None):
+    """Return product fields safe for customers (never exposing internal stock counts)."""
+    price = float(doc["price"])
+    mrp = float(doc["mrp"]) if doc.get("mrp") else None
+    discount_pct = 0
+    if mrp and mrp > price:
+        discount_pct = round(((mrp - price) / mrp) * 100)
+
+    data = {
         "id": str(doc["_id"]),
         "name": doc["name"],
         "description": doc.get("description", ""),
         "category": doc["category"],
-        "price": doc["price"],
+        "price": price,
+        "mrp": mrp,
+        "discount_pct": discount_pct,
+        "brand": doc.get("brand", ""),
+        "model_number": doc.get("model_number", ""),
+        "rating": doc.get("rating"),
+        "review_count": doc.get("review_count", 0),
+        "specs": doc.get("specs", {}),
+        "variants": doc.get("variants", ["Standard"]),
+        "is_trending": bool(doc.get("is_trending", False)),
         "image_url": resolve_image_url(doc),
+        "availability": "In stock" if doc.get("stock", 1) > 0 else "Out of stock",
     }
+    if offer_summary:
+        data["lowest_total_price"] = offer_summary["lowest_total_price"]
+        data["best_merchant"] = (
+            offer_summary["best_verified_deal"]["merchant_name"]
+            if offer_summary.get("best_verified_deal")
+            else None
+        )
+        data["offer_count"] = offer_summary["offer_count"]
+    return data
 
 
 def _admin_product(doc):
@@ -131,13 +188,145 @@ def serve_upload(filename):
 
 @bp.route("/api/products", methods=["GET"])
 def list_products_public():
-    docs = get_db().products.find(
-        _filters_from_request()
-    ).sort("created_at", -1)
+    db = get_db()
+    query = _filters_from_request()
+    platform_filter = request.args.get("platform", "").strip().lower()
+    sort_mode = request.args.get("sort", "newest").strip().lower()
+
+    docs = list(db.products.find(query).sort("created_at", -1))
+
+    if platform_filter:
+        matching_ids = {
+            o["product_id"]
+            for o in db.product_offers.find({"merchant_slug": platform_filter}, {"product_id": 1})
+        }
+        # Also include products if default platform covers category (or if offers already exist)
+        if matching_ids:
+            docs = [d for d in docs if str(d["_id"]) in matching_ids]
+
+    enriched = []
+    for d in docs:
+        offers = list(db.product_offers.find({"product_id": str(d["_id"])}))
+        summary = summarize_offers(d, offers) if offers else None
+        enriched.append(_public_product(d, offer_summary=summary))
+
+    if sort_mode == "lowest_price":
+        enriched.sort(key=lambda p: p.get("lowest_total_price") or p["price"])
+    elif sort_mode == "highest_price":
+        enriched.sort(key=lambda p: p.get("lowest_total_price") or p["price"], reverse=True)
+    elif sort_mode == "popularity":
+        enriched.sort(key=lambda p: (p.get("rating") or 0, p.get("review_count") or 0, p.get("is_trending")), reverse=True)
+    elif sort_mode == "discount":
+        enriched.sort(key=lambda p: p.get("discount_pct") or 0, reverse=True)
+
+    # Optional pagination
+    total = len(enriched)
+    page_raw = request.args.get("page")
+    limit_raw = request.args.get("limit")
+    if page_raw or limit_raw:
+        try:
+            page = max(1, int(page_raw or 1))
+            limit = min(max(1, int(limit_raw or 12)), 100)
+        except ValueError:
+            page, limit = 1, 12
+        start = (page - 1) * limit
+        paged = enriched[start:start + limit]
+        total_pages = max(1, (total + limit - 1) // limit)
+    else:
+        page, limit, total_pages = 1, total or 12, 1
+        paged = enriched
+
+    brands = sorted({d.get("brand", "") for d in db.products.find({}, {"brand": 1}) if d.get("brand")})
 
     return jsonify({
-        "products": [_public_product(d) for d in docs]
+        "products": paged,
+        "total": total,
+        "page": page,
+        "limit": limit,
+        "total_pages": total_pages,
+        "facets": {
+            "brands": brands,
+            "categories": current_app.config["PRODUCT_CATEGORIES"],
+        },
     }), 200
+
+
+@bp.route("/api/products/suggestions", methods=["GET"])
+def product_suggestions():
+    q = request.args.get("q", "").strip()
+    if not q:
+        return jsonify({"suggestions": []}), 200
+    pattern = {"$regex": re.escape(q[:60]), "$options": "i"}
+    docs = list(
+        get_db().products.find(
+            {"$or": [{"name": pattern}, {"brand": pattern}, {"category": pattern}]},
+            {"name": 1, "category": 1, "brand": 1, "price": 1, "image_url": 1, "image_filename": 1},
+        ).limit(8)
+    )
+    return jsonify({
+        "suggestions": [
+            {
+                "id": str(d["_id"]),
+                "name": d["name"],
+                "brand": d.get("brand", ""),
+                "category": d["category"],
+                "price": float(d["price"]),
+                "image_url": resolve_image_url(d),
+            }
+            for d in docs
+        ]
+    }), 200
+
+
+@bp.route("/api/categories", methods=["GET"])
+def list_categories():
+    db = get_db()
+    configured = list(current_app.config["PRODUCT_CATEGORIES"])
+    custom = [c["name"] for c in db.categories.find({}, {"name": 1})]
+    all_names = []
+    for name in configured + custom:
+        if name not in all_names:
+            all_names.append(name)
+
+    categories = []
+    for name in all_names:
+        count = db.products.count_documents({"category": name})
+        slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+        categories.append({
+            "name": name,
+            "slug": slug,
+            "product_count": count,
+        })
+    return jsonify({"categories": categories}), 200
+
+
+@bp.route("/api/deals", methods=["GET"])
+def list_deals():
+    db = get_db()
+    deal_type = request.args.get("type", "best").strip().lower()
+    docs = list(db.products.find({}).sort("created_at", -1))
+
+    items = []
+    for d in docs:
+        offers = get_product_offers_with_sync(db, d, current_app.config)
+        summary = summarize_offers(d, offers)
+        item = _public_product(d, offer_summary=summary)
+        item["verified_savings"] = summary["verified_savings"]
+        item["best_verified_deal"] = summary["best_verified_deal"]
+        items.append(item)
+
+    if deal_type == "trending":
+        items.sort(
+            key=lambda x: (1 if x.get("is_trending") else 0, x.get("rating") or 0, x.get("verified_savings") or 0),
+            reverse=True,
+        )
+    else:
+        items.sort(
+            key=lambda x: (x.get("verified_savings") or 0, x.get("discount_pct") or 0),
+            reverse=True,
+        )
+
+    return jsonify({"deals": items[:24], "type": deal_type}), 200
 
 
 @bp.route("/api/products/<product_id>", methods=["GET"])
@@ -147,7 +336,15 @@ def get_product_public(product_id):
     if doc is None:
         return _error("Product not found.", 404)
 
-    return jsonify({"product": _public_product(doc)}), 200
+    db = get_db()
+    offers = get_product_offers_with_sync(db, doc, current_app.config)
+    summary = summarize_offers(doc, offers)
+    product_payload = _public_product(doc, offer_summary=summary)
+    product_payload["offers"] = summary["offers"]
+    product_payload["best_verified_deal"] = summary["best_verified_deal"]
+    product_payload["verified_savings"] = summary["verified_savings"]
+
+    return jsonify({"product": product_payload}), 200
 
 
 # ---------- Admin endpoints ----------
@@ -213,8 +410,9 @@ def create_product():
         "updated_at": now,
     }
 
+    db = get_db()
     try:
-        result = get_db().products.insert_one(doc)
+        result = db.products.insert_one(doc)
     except Exception:
         cleanup_image(
             filename=stored.get("image_filename"),
@@ -223,6 +421,16 @@ def create_product():
         raise
 
     doc["_id"] = result.inserted_id
+    record_price_snapshot(db, str(doc["_id"]), doc["price"], merchant_slug="catalog", merchant_name="Catalog")
+    sync_offers_for_product(db, doc, current_app.config, only_missing=True)
+    log_admin_activity(
+        db,
+        actor=g.admin_claims.get("username"),
+        action="create_product",
+        target_type="product",
+        target_id=str(doc["_id"]),
+        details=doc["name"],
+    )
 
     return jsonify({
         "message": "Product added.",
@@ -278,8 +486,9 @@ def update_product(product_id):
 
     fields["updated_at"] = datetime.now(timezone.utc)
 
+    db = get_db()
     try:
-        get_db().products.update_one(
+        db.products.update_one(
             {"_id": doc["_id"]},
             {"$set": fields}
         )
@@ -293,13 +502,27 @@ def update_product(product_id):
 
     if stored is not None or (external_url is not None and external_url != doc.get("image_url")):
         _cleanup_unused_image(
-            get_db(),
+            db,
             exclude_id=doc["_id"],
             filename=old_filename,
             public_id=old_public_id,
         )
 
-    updated = get_db().products.find_one({"_id": doc["_id"]})
+    updated = db.products.find_one({"_id": doc["_id"]})
+
+    if "price" in fields and float(fields["price"]) != float(doc.get("price") or 0):
+        record_price_snapshot(db, str(doc["_id"]), fields["price"], merchant_slug="catalog", merchant_name="Catalog")
+        from .wishlist_alerts import check_price_alerts
+        check_price_alerts(db, product_id=str(doc["_id"]))
+
+    log_admin_activity(
+        db,
+        actor=g.admin_claims.get("username"),
+        action="update_product",
+        target_type="product",
+        target_id=str(doc["_id"]),
+        details=updated["name"],
+    )
 
     return jsonify({
         "message": "Product updated.",
@@ -315,12 +538,22 @@ def delete_product(product_id):
     if doc is None:
         return _error("Product not found.", 404)
 
-    get_db().products.delete_one({"_id": doc["_id"]})
+    db = get_db()
+    db.products.delete_one({"_id": doc["_id"]})
+    db.product_offers.delete_many({"product_id": str(doc["_id"])})
     _cleanup_unused_image(
-        get_db(),
+        db,
         exclude_id=doc["_id"],
         filename=doc.get("image_filename"),
         public_id=doc.get("cloudinary_public_id"),
+    )
+    log_admin_activity(
+        db,
+        actor=g.admin_claims.get("username"),
+        action="delete_product",
+        target_type="product",
+        target_id=str(doc["_id"]),
+        details=doc["name"],
     )
 
     return jsonify({"message": "Product deleted."}), 200

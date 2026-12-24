@@ -57,6 +57,19 @@ describe("DashboardPage", () => {
         return Promise.resolve({ data: mockEnquiries });
       }
 
+      if (url === "/admin/analytics") {
+        return Promise.resolve({
+          data: {
+            overview: {
+              total_users: 5,
+              tracked_products: 10,
+              active_price_alerts: 2,
+              total_merchant_offers: 40,
+            },
+          },
+        });
+      }
+
       return Promise.reject(new Error("Unknown API endpoint"));
     });
   });
@@ -116,8 +129,9 @@ describe("DashboardPage", () => {
     await user.click(screen.getByRole("button", { name: "Refresh" }));
 
     await waitFor(() => {
-      expect(api.get).toHaveBeenCalledTimes(4);
+      expect(api.get).toHaveBeenCalledTimes(6);
     });
+    expect(screen.getByText("Registered users")).toBeInTheDocument();
   });
 
   it("displays an API error", async () => {

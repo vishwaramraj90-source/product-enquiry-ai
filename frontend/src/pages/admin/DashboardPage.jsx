@@ -16,6 +16,7 @@ function StatCard({ label, value, tone = "text-slate-900" }) {
 export default function DashboardPage() {
   const [stats, setStats] = useState(null);
   const [enquiries, setEnquiries] = useState([]);
+  const [analytics, setAnalytics] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
@@ -31,6 +32,11 @@ export default function DashboardPage() {
 
       setStats(statsResponse.data);
       setEnquiries(enquiriesResponse.data.enquiries || []);
+
+      api
+        .get("/admin/analytics")
+        .then((res) => setAnalytics(res.data))
+        .catch(() => {});
     } catch (err) {
       setError(errorMessage(err, "Could not load dashboard information."));
     } finally {
@@ -94,6 +100,15 @@ export default function DashboardPage() {
                 }
               />
             </div>
+
+            {analytics?.overview && (
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                <StatCard label="Registered users" value={analytics.overview.total_users} tone="text-brand" />
+                <StatCard label="Tracked products" value={analytics.overview.tracked_products} />
+                <StatCard label="Active price alerts" value={analytics.overview.active_price_alerts} tone="text-amber-600" />
+                <StatCard label="Merchant offers" value={analytics.overview.total_merchant_offers} tone="text-emerald-600" />
+              </div>
+            )}
           </section>
 
           <section className="space-y-3">

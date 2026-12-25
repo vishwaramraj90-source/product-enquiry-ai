@@ -64,11 +64,66 @@ function renderHome() {
 describe("Customer Homepage", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    window.sessionStorage.clear();
     api.get.mockImplementation((url) => {
       if (url === "/products") return Promise.resolve({ data: { products } });
       if (url === "/deals") return Promise.resolve({ data: { deals: [] } });
       return Promise.resolve({ data: {} });
     });
+  });
+
+  it("renders all four clickable official marketplace logos linking to their official websites", async () => {
+    renderHome();
+
+    const expected = [
+      { alt: "Amazon logo", name: /Visit Amazon official website/i, href: "https://www.amazon.in/" },
+      { alt: "Flipkart logo", name: /Visit Flipkart official website/i, href: "https://www.flipkart.com/" },
+      { alt: "Meesho logo", name: /Visit Meesho official website/i, href: "https://www.meesho.com/" },
+      { alt: "Myntra logo", name: /Visit Myntra official website/i, href: "https://www.myntra.com/" },
+    ];
+
+    expect(await screen.findByAltText("Amazon logo")).toBeInTheDocument();
+    for (const item of expected) {
+      expect(screen.getByAltText(item.alt)).toBeInTheDocument();
+      const link = screen.getByRole("link", { name: item.name });
+      expect(link).toHaveAttribute("href", item.href);
+      expect(link).toHaveAttribute("target", "_blank");
+      expect(link).toHaveAttribute("rel", "noopener noreferrer");
+    }
+  });
+
+  it("updates all four marketplace links to official product search URLs when searching", async () => {
+    const user = userEvent.setup();
+    renderHome();
+
+    const smartInput = await screen.findByLabelText("Smart product search");
+    await user.type(smartInput, "Wireless Headphones");
+
+    const expectedSearch = [
+      {
+        name: /Search Wireless Headphones on Amazon/i,
+        href: "https://www.amazon.in/s?k=Wireless%20Headphones",
+      },
+      {
+        name: /Search Wireless Headphones on Flipkart/i,
+        href: "https://www.flipkart.com/search?q=Wireless%20Headphones",
+      },
+      {
+        name: /Search Wireless Headphones on Meesho/i,
+        href: "https://www.meesho.com/search?q=Wireless%20Headphones",
+      },
+      {
+        name: /Search Wireless Headphones on Myntra/i,
+        href: "https://www.myntra.com/wireless-headphones?rawQuery=Wireless%20Headphones",
+      },
+    ];
+
+    for (const item of expectedSearch) {
+      const link = screen.getByRole("link", { name: item.name });
+      expect(link).toHaveAttribute("href", item.href);
+      expect(link).toHaveAttribute("target", "_blank");
+      expect(link).toHaveAttribute("rel", "noopener noreferrer");
+    }
   });
 
   it("displays products after loading", async () => {
@@ -163,7 +218,7 @@ describe("Customer Homepage", () => {
     renderHome();
 
     await screen.findByText("Wireless Headphones");
-    await user.click(screen.getAllByRole("button", { name: "+ Compare" })[0]);
+    await user.click(screen.getAllByRole("button", { name: "+ Add to Compare" })[0]);
     expect(screen.getByText("1 selected for comparison")).toBeInTheDocument();
   });
 

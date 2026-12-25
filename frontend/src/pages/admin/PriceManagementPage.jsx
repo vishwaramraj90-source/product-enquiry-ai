@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import Alert from "../../components/Alert";
+import PlatformLogo from "../../components/PlatformLogo";
 import { api, errorMessage, formatPrice } from "../../lib/api";
 
 export default function PriceManagementPage() {
@@ -219,7 +220,9 @@ export default function PriceManagementPage() {
               <tbody className="divide-y divide-slate-100">
                 {offers.map((o) => (
                   <tr key={`${o.merchant_slug}-${o.variant_key}`}>
-                    <td className="px-4 py-3 font-bold text-slate-900">{o.merchant_name}</td>
+                    <td className="px-4 py-3 font-bold text-slate-900">
+                      <PlatformLogo slug={o.merchant_slug} name={o.merchant_name} size="sm" />
+                    </td>
                     <td className="px-4 py-3 text-slate-600">{o.variant_key}</td>
                     <td className="px-4 py-3 text-slate-800">{formatPrice(o.price)}</td>
                     <td className="px-4 py-3 font-bold text-brand">{formatPrice(o.total_price)}</td>

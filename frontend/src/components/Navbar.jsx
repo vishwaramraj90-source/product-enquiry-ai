@@ -6,6 +6,7 @@ import CustomerNotificationBell from "./CustomerNotificationBell";
 
 const primaryLinks = [
   { to: "/", label: "Home", end: true },
+  { to: "/platforms/all", label: "Platforms" },
   { to: "/search", label: "Search" },
   { to: "/categories", label: "Categories" },
   { to: "/compare", label: "Compare" },

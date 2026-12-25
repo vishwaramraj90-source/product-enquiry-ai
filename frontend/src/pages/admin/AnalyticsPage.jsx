@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import Alert from "../../components/Alert";
+import PlatformLogo from "../../components/PlatformLogo";
 import { api, errorMessage, formatPrice } from "../../lib/api";
 
 export default function AnalyticsPage() {
@@ -89,7 +90,7 @@ export default function AnalyticsPage() {
                     <div key={idx} className="flex items-center justify-between py-2">
                       <div>
                         <p className="font-bold text-slate-900">{c.product_name}</p>
-                        <p className="text-slate-500">{c.merchant_name}</p>
+                        <PlatformLogo slug={c.merchant_slug} name={c.merchant_name} size="xs" nameClassName="text-slate-500 font-medium" />
                       </div>
                       <span className="font-extrabold text-brand">{formatPrice(c.price)}</span>
                     </div>

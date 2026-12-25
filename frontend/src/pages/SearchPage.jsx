@@ -2,15 +2,16 @@ import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import Footer from "../components/Footer";
 import Navbar from "../components/Navbar";
+import PlatformLogo, { PLATFORM_LIST } from "../components/PlatformLogo";
 import ProductCard from "../components/ProductCard";
 import EnquiryModal from "../components/EnquiryModal";
 import { api, errorMessage } from "../lib/api";
-import { CATEGORIES } from "../lib/constants";
 
 export default function SearchPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const [products, setProducts] = useState([]);
   const [brands, setBrands] = useState([]);
+  const [availableCategories, setAvailableCategories] = useState([]);
   const [total, setTotal] = useState(0);
   const [totalPages, setTotalPages] = useState(1);
   const [loading, setLoading] = useState(true);
@@ -49,6 +50,7 @@ export default function SearchPage() {
         setTotal(data.total || 0);
         setTotalPages(data.total_pages || 1);
         setBrands(data.facets?.brands || []);
+        setAvailableCategories(data.facets?.categories || []);
       } catch (err) {
         if (!cancelled) setError(errorMessage(err, "Unable to search products."));
       } finally {
@@ -100,6 +102,38 @@ export default function SearchPage() {
           )}
         </div>
 
+        {/* Platform Filter Pills */}
+        <div className="mb-6 flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => updateParam("platform", "")}
+            className={`rounded-full px-3.5 py-1.5 text-xs font-bold transition ${
+              !platform
+                ? "bg-brand text-white shadow-sm"
+                : "border border-slate-200 bg-white text-slate-700 hover:border-brand"
+            }`}
+          >
+            All Platforms
+          </button>
+          {PLATFORM_LIST.map((plat) => {
+            const active = platform.toLowerCase() === plat.slug;
+            return (
+              <button
+                key={plat.slug}
+                type="button"
+                onClick={() => updateParam("platform", plat.slug)}
+                className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-bold transition ${
+                  active
+                    ? "border-brand bg-violet-50 text-brand ring-1 ring-brand/30"
+                    : "border-slate-200 bg-white text-slate-700 hover:border-brand"
+                }`}
+              >
+                <PlatformLogo slug={plat.slug} name={plat.name} size="xs" />
+              </button>
+            );
+          })}
+        </div>
+
         <div className="grid gap-6 lg:grid-cols-4">
           {/* FILTER SIDEBAR */}
           <aside className="card h-fit space-y-4">
@@ -122,7 +156,7 @@ export default function SearchPage() {
                 className="input"
               >
                 <option value="All">All categories</option>
-                {CATEGORIES.map((c) => (
+                {availableCategories.map((c) => (
                   <option key={c} value={c}>{c}</option>
                 ))}
               </select>
@@ -227,6 +261,7 @@ export default function SearchPage() {
                     <ProductCard
                       key={product.id}
                       product={product}
+                      activePlatform={platform || "all"}
                       onEnquiry={setEnquiryProduct}
                       onToggleCompare={toggleCompare}
                       compared={compareIds.includes(product.id)}

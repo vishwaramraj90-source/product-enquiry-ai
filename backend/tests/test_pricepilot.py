@@ -292,3 +292,42 @@ def test_rate_limiter_blocks_burst_when_enabled(app, client):
     finally:
         app.config["ENFORCE_RATE_LIMIT_IN_TESTS"] = False
         reset_rate_limits()
+
+
+def test_strict_platform_filtering_and_dynamic_platform_categories(app, client, auth_headers):
+    elec = _create_product(client, auth_headers, name="Sony WH Headphones", category="Electronics", price="2499")
+    fash = _create_product(client, auth_headers, name="Classic Denim Jacket", category="Fashion", price="1999")
+    amzn_only = _create_product(client, auth_headers, name="Kindle Paperwhite", category="Books", price="13999")
+
+    # Restrict Kindle strictly to Amazon in product_offers (simulate single-platform listing)
+    with app.app_context():
+        from app.db import get_db
+        get_db().product_offers.delete_many({
+            "product_id": amzn_only["id"],
+            "merchant_slug": {"$ne": "amazon"},
+        })
+
+    # Amazon sees all 3 including Amazon-exclusive item, with Amazon offer attached
+    amz = client.get("/api/products?platform=amazon").get_json()
+    assert amz["total"] == 3
+    amz_kindle = next(p for p in amz["products"] if p["id"] == amzn_only["id"])
+    assert amz_kindle["platform_offer"]["merchant_slug"] == "amazon"
+    assert "amazon.in" in amz_kindle["platform_offer"]["product_url"]
+
+    # Flipkart NEVER shows Amazon-exclusive Kindle
+    flp = client.get("/api/products?platform=flipkart").get_json()
+    assert {p["id"] for p in flp["products"]} == {elec["id"], fash["id"]}
+    assert all(p["platform_offer"]["merchant_slug"] == "flipkart" for p in flp["products"])
+
+    # Myntra only shows Fashion product & dynamic categories reflect only Fashion
+    myn = client.get("/api/products?platform=myntra").get_json()
+    assert [p["id"] for p in myn["products"]] == [fash["id"]]
+    assert myn["facets"]["categories"] == ["Fashion"]
+    myn_cats = client.get("/api/categories?platform=myntra").get_json()["categories"]
+    assert myn_cats == [{"name": "Fashion", "slug": "fashion", "product_count": 1}]
+
+    # Requesting a non-matching category on Meesho returns strictly 0 items (never leaks other products)
+    meesho_elec = client.get("/api/products?platform=meesho&category=Electronics").get_json()
+    assert meesho_elec["total"] == 0
+    assert meesho_elec["products"] == []
+

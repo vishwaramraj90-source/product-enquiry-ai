@@ -5,16 +5,10 @@ import Chatbot from "../components/Chatbot";
 import EnquiryModal from "../components/EnquiryModal";
 import Footer from "../components/Footer";
 import Navbar from "../components/Navbar";
+import PlatformLogo, { PlatformShowcase } from "../components/PlatformLogo";
 import ProductCard from "../components/ProductCard";
 import { api, errorMessage, formatPrice } from "../lib/api";
 import robot from "../assets/robot-assistant.jpeg";
-
-const PLATFORMS = [
-  { name: "Amazon", slug: "amazon", color: "from-amber-500 to-orange-500", desc: "Fast delivery & electronics" },
-  { name: "Flipkart", slug: "flipkart", color: "from-blue-600 to-indigo-600", desc: "Verified best-value tech" },
-  { name: "Meesho", slug: "meesho", color: "from-pink-500 to-rose-500", desc: "Everyday fashion & home" },
-  { name: "Myntra", slug: "myntra", color: "from-fuchsia-600 to-pink-600", desc: "Curated lifestyle & apparel" },
-];
 
 export default function Home() {
   const navigate = useNavigate();
@@ -24,7 +18,13 @@ export default function Home() {
   const [bestDeals, setBestDeals] = useState([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
-  const [search, setSearch] = useState("");
+  const [search, setSearch] = useState(() => {
+    try {
+      return window.sessionStorage.getItem("pp_saved_search") || "";
+    } catch {
+      return "";
+    }
+  });
   const [category, setCategory] = useState("All");
   const [chatbotOpen, setChatbotOpen] = useState(false);
   const [enquiryProduct, setEnquiryProduct] = useState(null);
@@ -55,6 +55,18 @@ export default function Home() {
       setLoading(false);
     }
   }, []);
+
+  useEffect(() => {
+    try {
+      if (search.trim()) {
+        window.sessionStorage.setItem("pp_saved_search", search);
+      } else {
+        window.sessionStorage.removeItem("pp_saved_search");
+      }
+    } catch {
+      // Ignore storage errors in restricted contexts.
+    }
+  }, [search]);
 
   useEffect(() => {
     loadProducts();
@@ -147,11 +159,11 @@ export default function Home() {
               Compare verified prices across Amazon, Flipkart, Meesho &amp; Myntra, inspect historical price snapshots, set target price alerts, and ask our AI Shopping Assistant.
             </p>
 
-            {/* Quick Hero Search */}
+            {/* Quick Hero Smart Search */}
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                navigate(search.trim() ? `/search?q=${encodeURIComponent(search.trim())}` : "/search");
+                navigate(search.trim() ? `/search?q=${encodeURIComponent(search.trim())}` : "/compare");
               }}
               className="mx-auto mt-7 flex max-w-xl flex-col gap-2 sm:flex-row lg:mx-0"
             >
@@ -159,7 +171,8 @@ export default function Home() {
                 type="search"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search products, brands, or ask a budget..."
+                placeholder="Search products (e.g. Wireless Headphones), brands..."
+                aria-label="Smart product search"
                 className="flex-1 rounded-xl border border-white/20 bg-white/95 px-4 py-3 text-sm text-slate-900 shadow-lg focus:outline-none focus:ring-2 focus:ring-violet-300"
               />
               <button
@@ -169,6 +182,29 @@ export default function Home() {
                 Compare Prices
               </button>
             </form>
+
+            <div className="mt-3 flex flex-wrap items-center justify-center gap-2 text-xs lg:justify-start">
+              <span className="text-violet-200/90">Try searching:</span>
+              {["Bluetooth Headphones", "Gaming Mouse", "Denim Jacket"].map((sample) => (
+                <button
+                  key={sample}
+                  type="button"
+                  onClick={() => setSearch(sample)}
+                  className="rounded-full border border-white/20 bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-white/20"
+                >
+                  {sample}
+                </button>
+              ))}
+              {search.trim() && (
+                <button
+                  type="button"
+                  onClick={() => setSearch("")}
+                  className="rounded-full px-2 py-1 text-[11px] font-semibold text-violet-200 underline hover:text-white"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
 
             <div className="mt-6 flex flex-wrap justify-center gap-3 lg:justify-start">
               <button
@@ -201,26 +237,8 @@ export default function Home() {
         </div>
       </section>
 
-      {/* PLATFORM SHORTCUTS */}
-      <section className="mx-auto -mt-6 max-w-7xl px-5 relative z-10">
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          {PLATFORMS.map((plat) => (
-            <Link
-              key={plat.slug}
-              to={`/search?platform=${plat.slug}`}
-              className="flex items-center justify-between rounded-2xl border border-slate-200 bg-white p-4 shadow-sm transition hover:-translate-y-0.5 hover:border-brand/40 hover:shadow-md"
-            >
-              <div>
-                <p className="text-sm font-extrabold text-slate-900">{plat.name}</p>
-                <p className="text-xs text-slate-500">{plat.desc}</p>
-              </div>
-              <span className={`h-9 w-9 rounded-xl bg-gradient-to-br ${plat.color} flex items-center justify-center text-xs font-black text-white`}>
-                {plat.name[0]}
-              </span>
-            </Link>
-          ))}
-        </div>
-      </section>
+      {/* MARKETPLACE SHORTCUTS */}
+      <PlatformShowcase searchQuery={search} />
 
       {/* CATALOGUE & FILTERED PRODUCTS */}
       <main id="products" className="mx-auto max-w-7xl px-5 py-12">
@@ -336,11 +354,16 @@ export default function Home() {
                       to={`/products/${d.id}`}
                       className="flex items-center justify-between gap-3 rounded-xl border border-slate-100 p-3 transition hover:border-brand/30 hover:bg-violet-50/40"
                     >
-                      <div className="min-w-0">
+                      <div className="min-w-0 space-y-1">
                         <p className="truncate text-sm font-bold text-slate-900">{d.name}</p>
-                        <p className="text-xs text-slate-500">
-                          {d.best_merchant ? `Best on ${d.best_merchant}` : d.category}
-                        </p>
+                        {d.best_merchant ? (
+                          <div className="flex items-center gap-1.5 text-xs text-slate-500">
+                            <PlatformLogo slug={d.best_merchant_slug} name={d.best_merchant} size="xs" showName={false} />
+                            <span>Best on {d.best_merchant}</span>
+                          </div>
+                        ) : (
+                          <p className="text-xs text-slate-500">{d.category}</p>
+                        )}
                       </div>
                       <span className="shrink-0 font-extrabold text-brand">
                         {formatPrice(d.lowest_total_price || d.price)}
@@ -369,13 +392,18 @@ export default function Home() {
                       to={`/products/${d.id}`}
                       className="flex items-center justify-between gap-3 rounded-xl border border-slate-100 p-3 transition hover:border-brand/30 hover:bg-violet-50/40"
                     >
-                      <div className="min-w-0">
+                      <div className="min-w-0 space-y-1">
                         <p className="truncate text-sm font-bold text-slate-900">{d.name}</p>
-                        <p className="text-xs text-emerald-700">
-                          {d.verified_savings > 0
-                            ? `Save up to ${formatPrice(d.verified_savings)}`
-                            : d.best_merchant || d.category}
-                        </p>
+                        <div className="flex items-center gap-1.5 text-xs text-emerald-700">
+                          {d.best_merchant && (
+                            <PlatformLogo slug={d.best_merchant_slug} name={d.best_merchant} size="xs" showName={false} />
+                          )}
+                          <span>
+                            {d.verified_savings > 0
+                              ? `Save up to ${formatPrice(d.verified_savings)}`
+                              : d.best_merchant || d.category}
+                          </span>
+                        </div>
                       </div>
                       <span className="shrink-0 font-extrabold text-slate-900">
                         {formatPrice(d.lowest_total_price || d.price)}

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import Footer from "../components/Footer";
 import Navbar from "../components/Navbar";
+import PlatformLogo from "../components/PlatformLogo";
 import ProductImage from "../components/ProductImage";
 import { api, errorMessage, formatPrice } from "../lib/api";
 
@@ -11,6 +12,8 @@ export default function ComparePage() {
   const [items, setItems] = useState([]);
   const [specKeys, setSpecKeys] = useState([]);
   const [aiInsight, setAiInsight] = useState(null);
+  const [searchFilter, setSearchFilter] = useState("");
+  const [offerSort, setOfferSort] = useState("asc");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
@@ -62,27 +65,79 @@ export default function ComparePage() {
     setSearchParams(next.length ? { ids: next.join(",") } : {});
   }
 
+  const filteredProductList = allProducts.filter((p) => {
+    const q = searchFilter.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      p.name.toLowerCase().includes(q) ||
+      (p.brand || "").toLowerCase().includes(q) ||
+      (p.model_number || "").toLowerCase().includes(q) ||
+      (p.category || "").toLowerCase().includes(q)
+    );
+  });
+
+  const hasMixedCategories =
+    items.length >= 2 && new Set(items.map((i) => i.category).filter(Boolean)).size > 1;
+
+  function sortedOffers(item) {
+    const list = [...(item.offers || [])];
+    list.sort((a, b) =>
+      offerSort === "asc"
+        ? Number(a.total_price) - Number(b.total_price)
+        : Number(b.total_price) - Number(a.total_price)
+    );
+    return list;
+  }
+
   return (
     <div className="min-h-screen bg-slate-50">
       <Navbar />
 
       <main className="mx-auto max-w-7xl px-5 py-10 space-y-6">
-        <div>
-          <p className="text-xs font-bold uppercase tracking-wider text-brand">Side-by-Side Comparison</p>
-          <h1 className="mt-1 text-3xl font-bold text-slate-900">Compare Products &amp; Platform Prices</h1>
-          <p className="mt-1 text-sm text-slate-500">
-            Select up to 4 products to compare verified specifications, merchant offers, and total landed prices.
-          </p>
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <div>
+            <p className="text-xs font-bold uppercase tracking-wider text-brand">Side-by-Side Comparison</p>
+            <h1 className="mt-1 text-3xl font-bold text-slate-900">Compare Products &amp; Platform Prices</h1>
+            <p className="mt-1 text-sm text-slate-500">
+              Match brand, model, and specifications across Amazon, Flipkart, Meesho &amp; Myntra.
+              Offers marked <strong>Demo Estimate</strong> are simulated estimates, never live store prices.
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <label htmlFor="compare-offer-sort" className="text-xs font-semibold text-slate-600">
+              Sort Offers:
+            </label>
+            <select
+              id="compare-offer-sort"
+              value={offerSort}
+              onChange={(e) => setOfferSort(e.target.value)}
+              className="input w-auto py-1.5 text-xs"
+            >
+              <option value="asc">Lowest to Highest Price</option>
+              <option value="desc">Highest to Lowest Price</option>
+            </select>
+          </div>
         </div>
 
-        {/* Selector */}
+        {/* Selector & Search */}
         {allProducts.length > 0 && (
-          <div className="card">
-            <p className="mb-3 text-xs font-bold uppercase tracking-wider text-slate-500">
-              Choose products to compare (max 4)
-            </p>
+          <div className="card space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <p className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                Search &amp; choose products to compare (max 4)
+              </p>
+              <input
+                type="search"
+                value={searchFilter}
+                onChange={(e) => setSearchFilter(e.target.value)}
+                placeholder="Search by product name, brand, or model..."
+                aria-label="Search product to compare"
+                className="input w-full sm:max-w-xs"
+              />
+            </div>
             <div className="flex flex-wrap gap-2">
-              {allProducts.map((p) => {
+              {filteredProductList.map((p) => {
                 const active = selectedIds.includes(p.id);
                 return (
                   <button
@@ -100,7 +155,16 @@ export default function ComparePage() {
                   </button>
                 );
               })}
+              {filteredProductList.length === 0 && (
+                <p className="text-xs text-slate-500">No matching products found for &quot;{searchFilter}&quot;.</p>
+              )}
             </div>
+          </div>
+        )}
+
+        {hasMixedCategories && (
+          <div className="rounded-2xl border border-amber-200 bg-amber-50 p-3.5 text-xs font-medium text-amber-900">
+            Selected items belong to different categories. PricePilot AI matches offers strictly per brand, model, and variant without comparing unrelated products as equivalent.
           </div>
         )}
 
@@ -159,10 +223,17 @@ export default function ComparePage() {
                     <td key={i.id} className="px-4 py-3 font-extrabold text-brand">
                       {formatPrice(i.lowest_total_price)}
                       {i.best_verified_deal && (
-                        <span className="block text-xs font-medium text-slate-500">
-                          via {i.best_verified_deal.merchant_name}
-                          {i.best_verified_deal.is_demo ? " (Demo)" : ""}
-                        </span>
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs font-medium text-slate-600">
+                          <span>via</span>
+                          <PlatformLogo
+                            slug={i.best_verified_deal.merchant_slug}
+                            name={i.best_verified_deal.merchant_name}
+                            size="xs"
+                          />
+                          {i.best_verified_deal.is_demo && (
+                            <span className="text-[11px] text-slate-400">(Demo)</span>
+                          )}
+                        </div>
                       )}
                     </td>
                   ))}
@@ -177,18 +248,82 @@ export default function ComparePage() {
                 </tr>
                 <tr>
                   <td className="px-4 py-3 font-medium text-slate-500">Merchant Offers</td>
-                  {items.map((i) => (
-                    <td key={i.id} className="px-4 py-3">
-                      <div className="space-y-1.5">
-                        {i.offers.map((o) => (
-                          <div key={`${o.merchant_slug}-${o.variant_key}`} className="flex items-center justify-between text-xs">
-                            <span className="text-slate-600">{o.merchant_name}</span>
-                            <span className="font-semibold text-slate-900">{formatPrice(o.total_price)}</span>
-                          </div>
-                        ))}
-                      </div>
-                    </td>
-                  ))}
+                  {items.map((i) => {
+                    const lowestOfferTotal =
+                      i.best_verified_deal?.total_price ?? i.lowest_total_price;
+                    return (
+                      <td key={i.id} className="px-4 py-3">
+                        <div className="space-y-2.5">
+                          {sortedOffers(i).map((o) => {
+                            const isBest =
+                              String(o.availability || "").toLowerCase() === "in stock"
+                                ? Number(o.total_price) === Number(lowestOfferTotal) &&
+                                  o.merchant_slug ===
+                                    (i.best_verified_deal?.merchant_slug || o.merchant_slug)
+                                : false;
+                            const discountPct =
+                              i.mrp && Number(i.mrp) > Number(o.total_price)
+                                ? Math.round(((Number(i.mrp) - Number(o.total_price)) / Number(i.mrp)) * 100)
+                                : 0;
+
+                            return (
+                              <div
+                                key={`${o.merchant_slug}-${o.variant_key}`}
+                                className={`rounded-xl border p-2.5 text-xs ${
+                                  isBest
+                                    ? "border-emerald-300 bg-emerald-50/60"
+                                    : "border-slate-100 bg-slate-50/60"
+                                }`}
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <PlatformLogo
+                                      slug={o.merchant_slug}
+                                      name={o.merchant_name}
+                                      size="xs"
+                                    />
+                                    {isBest && (
+                                      <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-extrabold text-white">
+                                        BEST DEAL
+                                      </span>
+                                    )}
+                                    {o.is_demo && (
+                                      <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-500 ring-1 ring-slate-200">
+                                        Demo Estimate
+                                      </span>
+                                    )}
+                                  </div>
+                                  <span className="font-extrabold text-slate-900">
+                                    {formatPrice(o.total_price)}
+                                  </span>
+                                </div>
+
+                                <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                                  <span>
+                                    Price {formatPrice(o.price)}
+                                    {discountPct > 0 ? ` (${discountPct}% OFF)` : ""}
+                                    {o.delivery_charge > 0
+                                      ? ` + ${formatPrice(o.delivery_charge)} delivery`
+                                      : " · Free delivery"}
+                                  </span>
+                                  {o.product_url && (
+                                    <a
+                                      href={o.product_url}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="font-bold text-brand hover:underline"
+                                    >
+                                      View Deal ↗
+                                    </a>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </td>
+                    );
+                  })}
                 </tr>
                 {specKeys.map((key) => (
                   <tr key={key}>

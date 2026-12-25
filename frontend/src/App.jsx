@@ -6,6 +6,7 @@ import AdminLayout from "./components/AdminLayout";
 
 import Home from "./pages/Home";
 import SearchPage from "./pages/SearchPage";
+import PlatformShopPage from "./pages/PlatformShopPage";
 import CategoriesPage from "./pages/CategoriesPage";
 import ComparePage from "./pages/ComparePage";
 import ProductDetailPage from "./pages/ProductDetailPage";
@@ -43,6 +44,9 @@ function AppContent() {
     <Routes>
       {/* Public Routes */}
       <Route path="/" element={<Home />} />
+      <Route path="/platforms" element={<Navigate to="/platforms/all" replace />} />
+      <Route path="/platforms/:platformSlug" element={<PlatformShopPage />} />
+      <Route path="/platform/:platformSlug" element={<PlatformShopPage />} />
       <Route path="/search" element={<SearchPage />} />
       <Route path="/categories" element={<CategoriesPage />} />
       <Route path="/compare" element={<ComparePage />} />

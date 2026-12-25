@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import Alert from "../../components/Alert";
+import PlatformLogo from "../../components/PlatformLogo";
 import { api, errorMessage } from "../../lib/api";
 
 export default function PlatformsPage() {
@@ -65,8 +66,8 @@ export default function PlatformsPage() {
             <div key={p.slug} className="card space-y-3">
               <div className="flex items-start justify-between gap-3">
                 <div>
-                  <h2 className="text-lg font-bold text-slate-900">{p.name}</h2>
-                  <p className="text-xs text-slate-500">
+                  <PlatformLogo slug={p.slug} name={p.name} size="md" nameClassName="text-lg font-bold" />
+                  <p className="mt-2 text-xs text-slate-500">
                     Mode: <strong>{p.mode === "official_api" ? "Official Partner API" : "Demo Catalog Adapter"}</strong>
                     {" · "}Offers: {p.offer_count}
                   </p>

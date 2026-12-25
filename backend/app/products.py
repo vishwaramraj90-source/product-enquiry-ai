@@ -90,7 +90,7 @@ def _filters_from_request():
     return query
 
 
-def _public_product(doc, offer_summary=None):
+def _public_product(doc, offer_summary=None, platform_filter=None):
     """Return product fields safe for customers (never exposing internal stock counts)."""
     price = float(doc["price"])
     mrp = float(doc["mrp"]) if doc.get("mrp") else None
@@ -117,13 +117,44 @@ def _public_product(doc, offer_summary=None):
         "availability": "In stock" if doc.get("stock", 1) > 0 else "Out of stock",
     }
     if offer_summary:
+        best = offer_summary.get("best_verified_deal")
         data["lowest_total_price"] = offer_summary["lowest_total_price"]
-        data["best_merchant"] = (
-            offer_summary["best_verified_deal"]["merchant_name"]
-            if offer_summary.get("best_verified_deal")
-            else None
-        )
+        data["best_merchant"] = best["merchant_name"] if best else None
+        data["best_merchant_slug"] = best["merchant_slug"] if best else None
+        data["best_deal_url"] = best.get("product_url") if best else None
+        data["best_deal_is_demo"] = bool(best.get("is_demo", False)) if best else False
         data["offer_count"] = offer_summary["offer_count"]
+        data["available_platforms"] = [
+            {
+                "slug": o["merchant_slug"],
+                "name": o["merchant_name"],
+                "price": o["price"],
+                "delivery_charge": o["delivery_charge"],
+                "total_price": o["total_price"],
+                "availability": o["availability"],
+                "product_url": o.get("product_url", ""),
+                "is_demo": bool(o.get("is_demo", False)),
+            }
+            for o in offer_summary.get("offers", [])
+        ]
+
+        if platform_filter and platform_filter != "all":
+            plat_offers = [
+                o for o in offer_summary.get("offers", [])
+                if o["merchant_slug"] == platform_filter
+            ]
+            plat_in_stock = [
+                o for o in plat_offers if str(o.get("availability", "")).lower() == "in stock"
+            ]
+            selected_offer = (
+                plat_in_stock[0] if plat_in_stock else (plat_offers[0] if plat_offers else None)
+            )
+            if selected_offer:
+                data["platform_offer"] = selected_offer
+                plat_discount = 0
+                if mrp and mrp > selected_offer["total_price"]:
+                    plat_discount = round(((mrp - selected_offer["total_price"]) / mrp) * 100)
+                data["platform_discount_pct"] = plat_discount
     return data
 
 
@@ -186,38 +217,82 @@ def serve_upload(filename):
 
 # ---------- Public customer endpoints ----------
 
+def _ensure_missing_catalog_offers(db, config):
+    """Lazily populate adapter offers only for catalog products that have zero offer records."""
+    seeded_pids = set(db.product_offers.distinct("product_id"))
+    for d in db.products.find({}):
+        if str(d["_id"]) not in seeded_pids:
+            sync_offers_for_product(db, d, config, only_missing=True)
+
+
 @bp.route("/api/products", methods=["GET"])
 def list_products_public():
     db = get_db()
+    _ensure_missing_catalog_offers(db, current_app.config)
+
     query = _filters_from_request()
     platform_filter = request.args.get("platform", "").strip().lower()
+    is_specific_platform = bool(platform_filter and platform_filter != "all")
     sort_mode = request.args.get("sort", "newest").strip().lower()
+
+    # When filtering by a specific platform, evaluate min/max price against that platform's offer price.
+    platform_price_bounds = query.pop("price", None) if is_specific_platform else None
 
     docs = list(db.products.find(query).sort("created_at", -1))
 
-    if platform_filter:
+    if is_specific_platform:
         matching_ids = {
             o["product_id"]
             for o in db.product_offers.find({"merchant_slug": platform_filter}, {"product_id": 1})
         }
-        # Also include products if default platform covers category (or if offers already exist)
-        if matching_ids:
-            docs = [d for d in docs if str(d["_id"]) in matching_ids]
+        docs = [d for d in docs if str(d["_id"]) in matching_ids]
 
     enriched = []
     for d in docs:
         offers = list(db.product_offers.find({"product_id": str(d["_id"])}))
         summary = summarize_offers(d, offers) if offers else None
-        enriched.append(_public_product(d, offer_summary=summary))
+        item = _public_product(
+            d,
+            offer_summary=summary,
+            platform_filter=platform_filter if is_specific_platform else None,
+        )
+        if platform_price_bounds:
+            effective = (
+                item["platform_offer"]["total_price"]
+                if item.get("platform_offer")
+                else item["price"]
+            )
+            if "$gte" in platform_price_bounds and effective < platform_price_bounds["$gte"]:
+                continue
+            if "$lte" in platform_price_bounds and effective > platform_price_bounds["$lte"]:
+                continue
+        enriched.append(item)
+
+    def _effective_price(p):
+        if is_specific_platform and p.get("platform_offer"):
+            return p["platform_offer"]["total_price"]
+        return p.get("lowest_total_price") or p["price"]
+
+    def _effective_discount(p):
+        if is_specific_platform and p.get("platform_discount_pct") is not None:
+            return p["platform_discount_pct"]
+        return p.get("discount_pct") or 0
 
     if sort_mode == "lowest_price":
-        enriched.sort(key=lambda p: p.get("lowest_total_price") or p["price"])
+        enriched.sort(key=_effective_price)
     elif sort_mode == "highest_price":
-        enriched.sort(key=lambda p: p.get("lowest_total_price") or p["price"], reverse=True)
+        enriched.sort(key=_effective_price, reverse=True)
     elif sort_mode == "popularity":
-        enriched.sort(key=lambda p: (p.get("rating") or 0, p.get("review_count") or 0, p.get("is_trending")), reverse=True)
+        enriched.sort(
+            key=lambda p: (
+                p.get("rating") or 0,
+                p.get("review_count") or 0,
+                1 if p.get("is_trending") else 0,
+            ),
+            reverse=True,
+        )
     elif sort_mode == "discount":
-        enriched.sort(key=lambda p: p.get("discount_pct") or 0, reverse=True)
+        enriched.sort(key=_effective_discount, reverse=True)
 
     # Optional pagination
     total = len(enriched)
@@ -236,7 +311,17 @@ def list_products_public():
         page, limit, total_pages = 1, total or 12, 1
         paged = enriched
 
-    brands = sorted({d.get("brand", "") for d in db.products.find({}, {"brand": 1}) if d.get("brand")})
+    # Derive brand & category facets from actual available products (scoped to platform when chosen)
+    facet_docs = list(db.products.find({}, {"brand": 1, "category": 1}))
+    if is_specific_platform:
+        plat_ids = {
+            o["product_id"]
+            for o in db.product_offers.find({"merchant_slug": platform_filter}, {"product_id": 1})
+        }
+        facet_docs = [d for d in facet_docs if str(d["_id"]) in plat_ids]
+
+    brands = sorted({d.get("brand", "") for d in facet_docs if d.get("brand")})
+    categories = sorted({d.get("category", "") for d in facet_docs if d.get("category")})
 
     return jsonify({
         "products": paged,
@@ -244,9 +329,10 @@ def list_products_public():
         "page": page,
         "limit": limit,
         "total_pages": total_pages,
+        "platform": platform_filter if is_specific_platform else "all",
         "facets": {
             "brands": brands,
-            "categories": current_app.config["PRODUCT_CATEGORIES"],
+            "categories": categories,
         },
     }), 200
 
@@ -281,23 +367,37 @@ def product_suggestions():
 @bp.route("/api/categories", methods=["GET"])
 def list_categories():
     db = get_db()
-    configured = list(current_app.config["PRODUCT_CATEGORIES"])
-    custom = [c["name"] for c in db.categories.find({}, {"name": 1})]
-    all_names = []
-    for name in configured + custom:
-        if name not in all_names:
-            all_names.append(name)
+    _ensure_missing_catalog_offers(db, current_app.config)
 
-    categories = []
-    for name in all_names:
-        count = db.products.count_documents({"category": name})
-        slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
-        categories.append({
+    platform_filter = request.args.get("platform", "").strip().lower()
+    is_specific_platform = bool(platform_filter and platform_filter != "all")
+
+    docs = list(db.products.find({}, {"_id": 1, "category": 1}))
+    if is_specific_platform:
+        matching_ids = {
+            o["product_id"]
+            for o in db.product_offers.find({"merchant_slug": platform_filter}, {"product_id": 1})
+        }
+        docs = [d for d in docs if str(d["_id"]) in matching_ids]
+
+    counts = {}
+    for d in docs:
+        cat = str(d.get("category") or "").strip()
+        if cat:
+            counts[cat] = counts.get(cat, 0) + 1
+
+    categories = [
+        {
             "name": name,
-            "slug": slug,
+            "slug": re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-"),
             "product_count": count,
-        })
-    return jsonify({"categories": categories}), 200
+        }
+        for name, count in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0].lower()))
+    ]
+    return jsonify({
+        "categories": categories,
+        "platform": platform_filter if is_specific_platform else "all",
+    }), 200
 
 
 @bp.route("/api/deals", methods=["GET"])

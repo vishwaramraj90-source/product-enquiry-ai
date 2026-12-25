@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import Footer from "../../components/Footer";
 import Navbar from "../../components/Navbar";
+import PlatformLogo from "../../components/PlatformLogo";
 import ProductImage from "../../components/ProductImage";
 import { api, errorMessage, formatPrice } from "../../lib/api";
 
@@ -70,7 +71,10 @@ export default function WishlistPage() {
                     {formatPrice(item.lowest_price || item.price)}
                   </p>
                   {item.best_merchant && (
-                    <p className="text-xs text-emerald-700">Best on {item.best_merchant}</p>
+                    <div className="mt-1 flex items-center gap-1.5">
+                      <PlatformLogo slug={item.best_merchant_slug} name={item.best_merchant} size="xs" showName={false} />
+                      <p className="text-xs text-emerald-700">Best on {item.best_merchant}</p>
+                    </div>
                   )}
                 </div>
                 <div className="mt-auto flex gap-2 pt-2">

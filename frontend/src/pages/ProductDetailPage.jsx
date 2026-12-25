@@ -4,6 +4,7 @@ import { useAuth } from "../auth/AuthContext";
 import EnquiryModal from "../components/EnquiryModal";
 import Footer from "../components/Footer";
 import Navbar from "../components/Navbar";
+import PlatformLogo from "../components/PlatformLogo";
 import PriceHistoryChart from "../components/PriceHistoryChart";
 import ProductImage from "../components/ProductImage";
 import { api, errorMessage, formatPrice } from "../lib/api";
@@ -19,6 +20,7 @@ export default function ProductDetailPage() {
   const [trendAnalysis, setTrendAnalysis] = useState(null);
   const [sentiment, setSentiment] = useState(null);
   const [selectedVariant, setSelectedVariant] = useState("");
+  const [offerSort, setOfferSort] = useState("asc");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [enquiryOpen, setEnquiryOpen] = useState(false);
@@ -123,7 +125,11 @@ export default function ProductDetailPage() {
     }
   }
 
-  const offers = compareData?.offers || product?.offers || [];
+  const offers = [...(compareData?.offers || product?.offers || [])].sort((a, b) =>
+    offerSort === "asc"
+      ? Number(a.total_price) - Number(b.total_price)
+      : Number(b.total_price) - Number(a.total_price)
+  );
   const bestDeal = compareData?.best_verified_deal || product?.best_verified_deal;
 
   return (
@@ -162,7 +168,7 @@ export default function ProductDetailPage() {
 
                 <h1 className="text-3xl font-extrabold text-slate-900">{product.name}</h1>
 
-                <div className="flex items-baseline gap-3">
+                <div className="flex flex-wrap items-baseline gap-3">
                   <span className="text-3xl font-extrabold text-brand">
                     {formatPrice(bestDeal?.total_price || product.price)}
                   </span>
@@ -174,6 +180,12 @@ export default function ProductDetailPage() {
                   {compareData?.verified_savings > 0 && (
                     <span className="rounded-full bg-emerald-100 px-3 py-1 text-xs font-bold text-emerald-700">
                       Save {formatPrice(compareData.verified_savings)}
+                    </span>
+                  )}
+                  {bestDeal?.merchant_name && (
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-600">
+                      <span>Best on</span>
+                      <PlatformLogo slug={bestDeal.merchant_slug} name={bestDeal.merchant_name} size="xs" />
                     </span>
                   )}
                 </div>
@@ -256,15 +268,24 @@ export default function ProductDetailPage() {
 
             {/* MERCHANT OFFERS TABLE */}
             <section className="card space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h2 className="text-xl font-bold text-slate-900">Compare Platform Offers</h2>
                   <p className="text-xs text-slate-500">
                     Total price includes delivery charges where applicable.
                     {compareData?.contains_demo_offers &&
-                      " Offers labeled Demo are catalog adapter estimates when partner API keys are not set."}
+                      " Offers labeled Demo Estimate are simulated catalog estimates when live marketplace API keys are absent."}
                   </p>
                 </div>
+                <select
+                  value={offerSort}
+                  onChange={(e) => setOfferSort(e.target.value)}
+                  aria-label="Sort platform offers"
+                  className="input w-auto py-1.5 text-xs"
+                >
+                  <option value="asc">Sort: Lowest to Highest Price</option>
+                  <option value="desc">Sort: Highest to Lowest Price</option>
+                </select>
               </div>
 
               <div className="overflow-x-auto">
@@ -274,6 +295,7 @@ export default function ProductDetailPage() {
                       <th className="px-4 py-3">Platform</th>
                       <th className="px-4 py-3">Variant</th>
                       <th className="px-4 py-3">Price</th>
+                      <th className="px-4 py-3">Discount</th>
                       <th className="px-4 py-3">Delivery</th>
                       <th className="px-4 py-3">Total Price</th>
                       <th className="px-4 py-3">Status</th>
@@ -281,44 +303,59 @@ export default function ProductDetailPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {offers.map((o, idx) => (
-                      <tr key={`${o.merchant_slug}-${o.variant_key}`} className={idx === 0 ? "bg-emerald-50/40" : ""}>
-                        <td className="px-4 py-3 font-bold text-slate-900">
-                          {o.merchant_name}
-                          {idx === 0 && (
-                            <span className="ml-2 rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-bold text-white">
-                              Best Deal
-                            </span>
-                          )}
-                          {o.is_demo && (
-                            <span className="ml-2 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
-                              Demo Estimate
-                            </span>
-                          )}
-                        </td>
-                        <td className="px-4 py-3 text-slate-600">{o.variant_key}</td>
-                        <td className="px-4 py-3 text-slate-800">{formatPrice(o.price)}</td>
-                        <td className="px-4 py-3 text-slate-600">
-                          {o.delivery_charge > 0 ? formatPrice(o.delivery_charge) : "Free"}
-                        </td>
-                        <td className="px-4 py-3 font-extrabold text-brand">{formatPrice(o.total_price)}</td>
-                        <td className="px-4 py-3 text-xs font-semibold text-slate-700">{o.availability}</td>
-                        <td className="px-4 py-3 text-right">
-                          {o.product_url ? (
-                            <a
-                              href={o.product_url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="btn-secondary py-1.5 text-xs"
-                            >
-                              Visit Store ↗
-                            </a>
-                          ) : (
-                            "—"
-                          )}
-                        </td>
-                      </tr>
-                    ))}
+                    {offers.map((o) => {
+                      const isBest =
+                        bestDeal &&
+                        o.merchant_slug === bestDeal.merchant_slug &&
+                        o.variant_key === (bestDeal.variant_key || o.variant_key);
+                      const discountPct =
+                        product.mrp && Number(product.mrp) > Number(o.total_price)
+                          ? Math.round(((Number(product.mrp) - Number(o.total_price)) / Number(product.mrp)) * 100)
+                          : 0;
+                      return (
+                        <tr key={`${o.merchant_slug}-${o.variant_key}`} className={isBest ? "bg-emerald-50/40" : ""}>
+                          <td className="px-4 py-3 font-bold text-slate-900">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <PlatformLogo slug={o.merchant_slug} name={o.merchant_name} size="sm" />
+                              {isBest && (
+                                <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-extrabold text-white">
+                                  BEST DEAL
+                                </span>
+                              )}
+                              {o.is_demo && (
+                                <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
+                                  Demo Estimate
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="px-4 py-3 text-slate-600">{o.variant_key}</td>
+                          <td className="px-4 py-3 text-slate-800">{formatPrice(o.price)}</td>
+                          <td className="px-4 py-3 font-semibold text-emerald-700">
+                            {discountPct > 0 ? `${discountPct}% OFF` : "—"}
+                          </td>
+                          <td className="px-4 py-3 text-slate-600">
+                            {o.delivery_charge > 0 ? formatPrice(o.delivery_charge) : "Free"}
+                          </td>
+                          <td className="px-4 py-3 font-extrabold text-brand">{formatPrice(o.total_price)}</td>
+                          <td className="px-4 py-3 text-xs font-semibold text-slate-700">{o.availability}</td>
+                          <td className="px-4 py-3 text-right">
+                            {o.product_url ? (
+                              <a
+                                href={o.product_url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="btn-secondary py-1.5 text-xs"
+                              >
+                                Visit Store ↗
+                              </a>
+                            ) : (
+                              "—"
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

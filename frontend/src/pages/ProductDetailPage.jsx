@@ -8,6 +8,12 @@ import PlatformLogo from "../components/PlatformLogo";
 import PriceHistoryChart from "../components/PriceHistoryChart";
 import ProductImage from "../components/ProductImage";
 import { api, errorMessage, formatPrice } from "../lib/api";
+import {
+  formatUpdatedAt,
+  getMatchBadge,
+  getOfferBadge,
+  getOfferUrlLabel,
+} from "../lib/offerMeta";
 
 export default function ProductDetailPage() {
   const { id } = useParams();
@@ -131,18 +137,31 @@ export default function ProductDetailPage() {
     }
   }
 
-  const offers = [...(compareData?.offers || product?.offers || [])].sort((a, b) =>
-    offerSort === "asc"
-      ? Number(a.total_price) - Number(b.total_price)
-      : Number(b.total_price) - Number(a.total_price)
-  );
+  const offers = [...(compareData?.offers || product?.offers || [])].sort((a, b) => {
+    const aVal = a.total_price != null ? Number(a.total_price) : Number.POSITIVE_INFINITY;
+    const bVal = b.total_price != null ? Number(b.total_price) : Number.POSITIVE_INFINITY;
+    return offerSort === "asc" ? aVal - bVal : bVal - aVal;
+  });
+  const cheapestVerified = compareData?.cheapest_verified_offer || product?.cheapest_verified_offer || null;
   const bestDeal = compareData?.best_verified_deal || product?.best_verified_deal;
-  const inStockTotals = offers
-    .filter((o) => String(o.availability || "").toLowerCase() === "in stock")
-    .map((o) => Number(o.total_price || o.price || 0));
-  const highestInStock = inStockTotals.length > 1 ? Math.max(...inStockTotals) : 0;
-  const bestTotal = Number(bestDeal?.total_price || product?.price || 0);
-  const savingsVsHighest = highestInStock > bestTotal ? highestInStock - bestTotal : 0;
+  const coverage = compareData?.marketplace_coverage || product?.marketplace_coverage || [];
+  const verifiedTotals = offers
+    .filter(
+      (o) =>
+        !o.is_demo &&
+        !o.is_expired &&
+        !o.is_unavailable &&
+        o.total_price != null &&
+        String(o.availability || "").toLowerCase() === "in stock"
+    )
+    .map((o) => Number(o.total_price));
+  const highestVerified = verifiedTotals.length > 1 ? Math.max(...verifiedTotals) : 0;
+  const bestTotal = bestDeal?.total_price != null ? Number(bestDeal.total_price) : Number(product?.price || 0);
+  const priceUnavailable = Boolean(compareData?.price_unavailable || product?.price_unavailable);
+  const savingsVsHighest =
+    cheapestVerified && highestVerified > Number(cheapestVerified.total_price)
+      ? highestVerified - Number(cheapestVerified.total_price)
+      : 0;
 
   return (
     <div className="min-h-screen bg-slate-50">
@@ -192,29 +211,34 @@ export default function ProductDetailPage() {
                 <h1 className="text-3xl font-extrabold text-slate-900">{product.name}</h1>
 
                 <div className="flex flex-wrap items-baseline gap-3">
-                  <span className="text-3xl font-extrabold text-brand">
-                    {formatPrice(bestTotal)}
+                  <span className={`text-3xl font-extrabold ${priceUnavailable ? "text-slate-500 text-2xl" : "text-brand"}`}>
+                    {priceUnavailable ? "Price unavailable" : formatPrice(bestTotal)}
                   </span>
-                  {product.mrp && product.mrp > bestTotal && (
+                  {!priceUnavailable && !bestDeal?.is_demo && product.mrp && product.mrp > bestTotal && (
                     <span className="text-base text-slate-400 line-through">
                       {formatPrice(product.mrp)}
                     </span>
                   )}
-                  {(compareData?.verified_savings > 0 || savingsVsHighest > 0) && (
+                  {(savingsVsHighest > 0 || (compareData?.verified_savings > 0 && compareData?.savings_basis !== "none")) && (
                     <span className="rounded-full bg-emerald-100 px-3 py-1 text-xs font-bold text-emerald-700">
                       Save {formatPrice(savingsVsHighest > 0 ? savingsVsHighest : compareData.verified_savings)}
-                      {savingsVsHighest > 0 ? " vs highest offer" : ""}
+                      {savingsVsHighest > 0 ? " vs highest verified offer" : " (verified)"}
                     </span>
                   )}
                 </div>
 
                 {bestDeal?.merchant_name && (
                   <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-600">
-                    <span>Best price on</span>
+                    <span>{cheapestVerified ? "Cheapest verified on" : "Lowest listed on"}</span>
                     <PlatformLogo slug={bestDeal.merchant_slug} name={bestDeal.merchant_name} size="xs" />
-                    <span className={bestDeal.is_demo ? "badge-demo" : "badge-live"}>
-                      {bestDeal.is_demo ? "Demo Estimate" : bestDeal.source_label || "Official API"}
+                    <span className={getOfferBadge(bestDeal).className}>
+                      {getOfferBadge(bestDeal).label}
                     </span>
+                    {bestDeal.last_updated && (
+                      <span className="ml-auto text-[11px] text-slate-400">
+                        Updated {formatUpdatedAt(bestDeal.last_updated)}
+                      </span>
+                    )}
                   </div>
                 )}
 
@@ -327,6 +351,54 @@ export default function ProductDetailPage() {
                 </select>
               </div>
 
+              {/* Marketplace Coverage Summary (Amazon, Flipkart, Meesho, Myntra) */}
+              {coverage.length > 0 && (
+                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                  {coverage.map((entry) => {
+                    const hasOffer = Boolean(entry.offer);
+                    const badge = hasOffer ? getOfferBadge(entry.offer) : null;
+                    return (
+                      <div
+                        key={entry.merchant_slug}
+                        className={`rounded-xl border p-3 text-xs space-y-1.5 ${
+                          entry.status === "verified"
+                            ? "border-emerald-200 bg-emerald-50/40"
+                            : entry.status === "demo_estimate"
+                            ? "border-amber-200 bg-amber-50/40"
+                            : "border-dashed border-slate-200 bg-slate-50/60"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <PlatformLogo slug={entry.merchant_slug} name={entry.merchant_name} size="xs" />
+                          <span className={badge ? badge.className : "rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600"}>
+                            {entry.status_label}
+                          </span>
+                        </div>
+                        {hasOffer && entry.offer.total_price != null ? (
+                          <p className="text-sm font-extrabold text-slate-900">
+                            {formatPrice(entry.offer.total_price)}
+                          </p>
+                        ) : (
+                          <p className="text-[11px] font-medium text-slate-500">
+                            {entry.status === "price_unavailable" ? "Price unavailable" : "No exact match found."}
+                          </p>
+                        )}
+                        {entry.search_url && (!hasOffer || entry.offer.is_search_url) && (
+                          <a
+                            href={entry.search_url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-block font-semibold text-brand hover:underline"
+                          >
+                            {entry.search_label} ↗
+                          </a>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
               {/* Mobile offer cards */}
               <div className="space-y-3 md:hidden">
                 {offers.map((o) => {
@@ -334,11 +406,18 @@ export default function ProductDetailPage() {
                     bestDeal &&
                     o.merchant_slug === bestDeal.merchant_slug &&
                     o.variant_key === (bestDeal.variant_key || o.variant_key);
+                  const badge = getOfferBadge(o);
+                  const matchBadge = getMatchBadge(o);
+                  const urlLabel = getOfferUrlLabel(o);
+                  const updatedAt = formatUpdatedAt(o.last_updated);
+                  const isUnavailable = o.is_unavailable || o.price_status === "unavailable" || o.total_price == null;
                   return (
                     <div
                       key={`${o.merchant_slug}-${o.variant_key}`}
                       className={`rounded-xl border p-3.5 text-xs space-y-2 ${
-                        isBest ? "border-emerald-300 bg-emerald-50/50" : "border-slate-200 bg-white"
+                        isBest && !o.is_demo && !o.is_expired
+                          ? "border-emerald-300 bg-emerald-50/50"
+                          : "border-slate-200 bg-white"
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
@@ -346,30 +425,46 @@ export default function ProductDetailPage() {
                           <PlatformLogo slug={o.merchant_slug} name={o.merchant_name} size="sm" />
                           {isBest && (
                             <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-extrabold text-white">
-                              BEST DEAL
+                              {o.is_demo ? "LOWEST ESTIMATE" : "BEST VERIFIED"}
                             </span>
                           )}
-                          <span className={o.is_demo ? "badge-demo" : "badge-live"}>
-                            {o.is_demo ? "Demo Estimate" : o.source_label || "Official API"}
-                          </span>
+                          <span className={badge.className}>{badge.label}</span>
+                          {matchBadge && !o.is_demo && matchBadge.label !== badge.label && (
+                            <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${matchBadge.className}`}>
+                              {matchBadge.label}
+                            </span>
+                          )}
                         </div>
-                        <span className="text-base font-extrabold text-brand">{formatPrice(o.total_price)}</span>
-                      </div>
-                      <div className="flex items-center justify-between text-slate-600">
-                        <span>
-                          {o.variant_key} · {o.delivery_charge > 0 ? `+${formatPrice(o.delivery_charge)} delivery` : "Free delivery"} · {o.availability}
+                        <span className={`text-base font-extrabold ${isUnavailable ? "text-slate-500 text-xs" : "text-brand"}`}>
+                          {isUnavailable ? "Price unavailable" : formatPrice(o.total_price)}
                         </span>
-                        {o.product_url && (
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-slate-600">
+                        <span>
+                          {o.variant_key} ·{" "}
+                          {isUnavailable
+                            ? "Price unavailable"
+                            : o.delivery_charge > 0
+                            ? `+${formatPrice(o.delivery_charge)} delivery`
+                            : o.delivery_known === false
+                            ? "Delivery est."
+                            : "Free delivery"}{" "}
+                          · {o.availability}
+                        </span>
+                        {o.product_url && urlLabel && (
                           <a
                             href={o.product_url}
                             target="_blank"
                             rel="noopener noreferrer"
                             className="font-bold text-brand hover:underline"
                           >
-                            Visit ↗
+                            {urlLabel} ↗
                           </a>
                         )}
                       </div>
+                      {updatedAt && (
+                        <p className="text-[10px] text-slate-400">Updated {updatedAt}</p>
+                      )}
                     </div>
                   );
                 })}
@@ -386,7 +481,7 @@ export default function ProductDetailPage() {
                       <th className="px-4 py-3">Discount</th>
                       <th className="px-4 py-3">Delivery</th>
                       <th className="px-4 py-3">Total Price</th>
-                      <th className="px-4 py-3">Status</th>
+                      <th className="px-4 py-3">Status &amp; Updated</th>
                       <th className="px-4 py-3 text-right">Action</th>
                     </tr>
                   </thead>
@@ -396,44 +491,65 @@ export default function ProductDetailPage() {
                         bestDeal &&
                         o.merchant_slug === bestDeal.merchant_slug &&
                         o.variant_key === (bestDeal.variant_key || o.variant_key);
+                      const badge = getOfferBadge(o);
+                      const matchBadge = getMatchBadge(o);
+                      const urlLabel = getOfferUrlLabel(o);
+                      const updatedAt = formatUpdatedAt(o.last_updated);
+                      const isUnavailable = o.is_unavailable || o.price_status === "unavailable" || o.total_price == null;
                       const discountPct =
-                        product.mrp && Number(product.mrp) > Number(o.total_price)
+                        !isUnavailable && !o.is_demo && !o.is_expired && product.mrp && Number(product.mrp) > Number(o.total_price)
                           ? Math.round(((Number(product.mrp) - Number(o.total_price)) / Number(product.mrp)) * 100)
                           : 0;
                       return (
-                        <tr key={`${o.merchant_slug}-${o.variant_key}`} className={isBest ? "bg-emerald-50/40" : ""}>
+                        <tr key={`${o.merchant_slug}-${o.variant_key}`} className={isBest && !o.is_demo ? "bg-emerald-50/40" : ""}>
                           <td className="px-4 py-3 font-bold text-slate-900">
                             <div className="flex flex-wrap items-center gap-2">
                               <PlatformLogo slug={o.merchant_slug} name={o.merchant_name} size="sm" />
                               {isBest && (
                                 <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-extrabold text-white">
-                                  BEST DEAL
+                                  {o.is_demo ? "BEST DEAL" : "BEST VERIFIED"}
                                 </span>
                               )}
-                              <span className={o.is_demo ? "badge-demo" : "badge-live"}>
-                                {o.is_demo ? "Demo Estimate" : o.source_label || "Official API"}
-                              </span>
+                              <span className={badge.className}>{badge.label}</span>
+                              {matchBadge && !o.is_demo && matchBadge.label !== badge.label && (
+                                <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${matchBadge.className}`}>
+                                  {matchBadge.label}
+                                </span>
+                              )}
                             </div>
                           </td>
                           <td className="px-4 py-3 text-slate-600">{o.variant_key}</td>
-                          <td className="px-4 py-3 text-slate-800">{formatPrice(o.price)}</td>
+                          <td className="px-4 py-3 text-slate-800">
+                            {isUnavailable ? "Price unavailable" : formatPrice(o.price)}
+                          </td>
                           <td className="px-4 py-3 font-semibold text-emerald-700">
                             {discountPct > 0 ? `${discountPct}% OFF` : "—"}
                           </td>
                           <td className="px-4 py-3 text-slate-600">
-                            {o.delivery_charge > 0 ? formatPrice(o.delivery_charge) : "Free"}
+                            {isUnavailable
+                              ? "—"
+                              : o.delivery_charge > 0
+                              ? formatPrice(o.delivery_charge)
+                              : o.delivery_known === false
+                              ? "Est."
+                              : "Free"}
                           </td>
-                          <td className="px-4 py-3 font-extrabold text-brand">{formatPrice(o.total_price)}</td>
-                          <td className="px-4 py-3 text-xs font-semibold text-slate-700">{o.availability}</td>
+                          <td className={`px-4 py-3 font-extrabold ${isUnavailable ? "text-slate-500 text-xs" : "text-brand"}`}>
+                            {isUnavailable ? "Price unavailable" : formatPrice(o.total_price)}
+                          </td>
+                          <td className="px-4 py-3 text-xs text-slate-700">
+                            <p className="font-semibold">{o.availability}</p>
+                            {updatedAt && <p className="text-[10px] text-slate-400">{updatedAt}</p>}
+                          </td>
                           <td className="px-4 py-3 text-right">
-                            {o.product_url ? (
+                            {o.product_url && urlLabel ? (
                               <a
                                 href={o.product_url}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                className="btn-secondary py-1.5 text-xs"
+                                className="btn-secondary whitespace-nowrap py-1.5 text-xs"
                               >
-                                Visit Store ↗
+                                {urlLabel} ↗
                               </a>
                             ) : (
                               "—"

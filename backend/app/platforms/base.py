@@ -9,10 +9,14 @@ from urllib.parse import quote_plus
 
 import requests
 
+from ..ai_modules.matching import classify_product_url, evaluate_offer_match
+
 logger = logging.getLogger(__name__)
 
 DEMO_SOURCE_LABEL = "Demo Estimate"
 OFFICIAL_API_SOURCE_LABEL = "Official API"
+PRICE_UNAVAILABLE_LABEL = "Price unavailable"
+EXPIRED_PRICE_LABEL = "Expired Price"
 RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
 
 
@@ -22,7 +26,26 @@ def offer_source_label(source, is_demo):
         return DEMO_SOURCE_LABEL
     if str(source or "").lower() == "admin_verified":
         return "Admin Verified"
+    if str(source or "").lower() == "unavailable":
+        return PRICE_UNAVAILABLE_LABEL
     return OFFICIAL_API_SOURCE_LABEL
+
+
+def is_offer_expired(last_updated, max_age_hours=24, now=None):
+    """Return True if an offer's timestamp is older than max_age_hours."""
+    if not last_updated:
+        return False
+    ts = last_updated
+    if isinstance(ts, str):
+        try:
+            ts = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+        except ValueError:
+            return False
+    if ts.tzinfo is None:
+        ts = ts.replace(tzinfo=timezone.utc)
+    ref = now or datetime.now(timezone.utc)
+    age_seconds = (ref - ts).total_seconds()
+    return age_seconds > max(1, int(max_age_hours)) * 3600
 
 
 class PlatformAdapter(ABC):
@@ -92,6 +115,7 @@ class PlatformAdapter(ABC):
         else:
             product_url = self.search_url(product_doc)
 
+        url_meta = classify_product_url(product_url, self.slug)
         normalized = {
             "merchant_slug": self.slug,
             "merchant_name": self.display_name,
@@ -100,17 +124,55 @@ class PlatformAdapter(ABC):
             "total_price": round(price + delivery, 2),
             "availability": availability,
             "product_url": product_url,
+            "url_type": url_meta["url_type"],
+            "is_search_url": url_meta["is_search_url"],
+            "url_label": url_meta["url_label"],
             "variant_key": variant_key,
             "is_demo": bool(is_demo),
             "source": str(source),
             "source_label": offer_source_label(source, is_demo),
             "last_updated": offer.get("last_updated") or datetime.now(timezone.utc),
         }
+        for optional_key in ("brand", "model_number", "sku", "matched_title", "size", "color", "specs"):
+            if offer.get(optional_key):
+                normalized[optional_key] = offer[optional_key]
+
+        match_eval = evaluate_offer_match(product_doc, normalized)
+        normalized["exact_match"] = bool(offer.get("exact_match", match_eval["exact_match"])) if not is_demo else False
+        normalized["match_score"] = offer.get("match_score", match_eval["score"])
+        normalized["match_confidence"] = offer.get("match_confidence", match_eval["confidence"])
+        normalized["match_label"] = offer.get("match_label", match_eval["confidence_label"])
+        if match_eval["conflicts"]:
+            normalized["match_conflicts"] = match_eval["conflicts"]
         if fallback_reason:
             normalized["fallback_reason"] = str(fallback_reason)
         if offer.get("delivery_estimated") is not None:
             normalized["delivery_estimated"] = bool(offer["delivery_estimated"])
         return normalized
+
+    def _select_best_exact_candidate(self, product_doc, candidates):
+        """Select the highest-scoring exact match from official API candidates; never pick a mismatch."""
+        best = None
+        best_eval = None
+        for candidate in candidates:
+            if not isinstance(candidate, dict):
+                continue
+            evaluation = evaluate_offer_match(
+                product_doc,
+                {**candidate, "is_demo": False, "source": candidate.get("source") or f"{self.slug}_official_api"},
+            )
+            if evaluation["conflicts"] or not evaluation["exact_match"]:
+                continue
+            if best_eval is None or evaluation["score"] > best_eval["score"]:
+                best = {
+                    **candidate,
+                    "exact_match": True,
+                    "match_score": evaluation["score"],
+                    "match_confidence": evaluation["confidence"],
+                    "match_label": evaluation["confidence_label"],
+                }
+                best_eval = evaluation
+        return best
 
     def _deterministic_demo_offer(self, product_doc, offset_pct, delivery_charge, fallback_reason="credentials_missing"):
         """Generate a clearly-labeled deterministic Demo Estimate when official API offers are unavailable."""

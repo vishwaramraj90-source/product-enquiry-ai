@@ -370,6 +370,8 @@ def test_comparison_recomputes_total_price_and_isolates_variants():
     offers = [
         # Lower base price BUT high delivery charge, plus stale stored total_price
         {
+            "product_id": "p-cmp",
+            "matched_title": "Smartphone",
             "merchant_slug": "amazon",
             "merchant_name": "Amazon",
             "price": 19500,
@@ -380,8 +382,9 @@ def test_comparison_recomputes_total_price_and_isolates_variants():
             "is_demo": False,
             "source": "amazon_paapi",
         },
-        # Slightly higher base price, free delivery -> lower true total_price (19700 < 19900)
+        # Demo estimate must NEVER override a verified offer or inflate savings
         {
+            "product_id": "p-cmp",
             "merchant_slug": "flipkart",
             "merchant_name": "Flipkart",
             "price": 19700,
@@ -394,6 +397,7 @@ def test_comparison_recomputes_total_price_and_isolates_variants():
         },
         # Different variant must never mix into 128GB summary
         {
+            "product_id": "p-cmp",
             "merchant_slug": "meesho",
             "merchant_name": "Meesho",
             "price": 18000,
@@ -408,18 +412,22 @@ def test_comparison_recomputes_total_price_and_isolates_variants():
 
     matched = match_product_offers(product, offers, variant_key="128GB")
     assert len(matched) == 2
-    assert matched[0]["merchant_slug"] == "flipkart"
+    assert matched[0]["merchant_slug"] == "amazon"  # verified always ranked above demo estimate
 
     summary = summarize_offers(product, offers, variant_key="128GB")
-    assert summary["best_verified_deal"]["merchant_slug"] == "flipkart"
-    assert summary["lowest_total_price"] == 19700.0
-    assert summary["verified_savings"] == 200.0  # 19900 - 19700
+    assert summary["cheapest_verified_offer"]["merchant_slug"] == "amazon"
+    assert summary["best_verified_deal"]["merchant_slug"] == "amazon"
+    assert summary["lowest_total_price"] == 19900.0
+    assert summary["verified_savings"] == 4100.0  # MRP 24000 - verified 19900 (never demo)
+    assert summary["savings_basis"] == "verified_vs_mrp"
     assert summary["data_status"] == "mixed"
-    assert summary["best_deal_label"] == DEMO_SOURCE_LABEL
+    assert summary["best_deal_label"] == OFFICIAL_API_SOURCE_LABEL
     assert summary["available_variants"] == ["128GB", "64GB"]
     amazon_serialized = next(o for o in summary["offers"] if o["merchant_slug"] == "amazon")
     assert amazon_serialized["total_price"] == 19900.0
     assert amazon_serialized["source_label"] == OFFICIAL_API_SOURCE_LABEL
+    flipkart_serialized = next(o for o in summary["offers"] if o["merchant_slug"] == "flipkart")
+    assert flipkart_serialized["source_label"] == DEMO_SOURCE_LABEL
 
     # Requesting a non-existent variant returns 0 offers (never leaks another variant)
     empty = summarize_offers(product, offers, variant_key="512GB")

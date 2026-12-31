@@ -58,7 +58,37 @@ def _serialize_ai_product(product, offer_summary=None):
         "best_deal_label": (
             offer_summary["best_verified_deal"].get("source_label")
             if offer_summary and offer_summary.get("best_verified_deal")
+            else "Price unavailable"
+        ),
+        "best_deal_url": (
+            offer_summary["best_verified_deal"].get("product_url")
+            if offer_summary and offer_summary.get("best_verified_deal")
             else None
+        ),
+        "best_deal_url_label": (
+            offer_summary["best_verified_deal"].get("url_label")
+            if offer_summary and offer_summary.get("best_verified_deal")
+            else None
+        ),
+        "best_deal_is_search_url": (
+            bool(offer_summary["best_verified_deal"].get("is_search_url", False))
+            if offer_summary and offer_summary.get("best_verified_deal")
+            else False
+        ),
+        "best_deal_match_label": (
+            offer_summary["best_verified_deal"].get("match_label")
+            if offer_summary and offer_summary.get("best_verified_deal")
+            else None
+        ),
+        "best_deal_last_updated": (
+            offer_summary["best_verified_deal"].get("last_updated")
+            if offer_summary and offer_summary.get("best_verified_deal")
+            else None
+        ),
+        "price_unavailable": (
+            bool(offer_summary.get("price_unavailable", False))
+            if offer_summary
+            else False
         ),
         "image_url": resolve_image_url(product),
         "availability": "In stock" if product.get("stock", 0) > 0 else "Out of stock",
@@ -79,7 +109,7 @@ def _fallback_chat_reply(message, products_with_offers):
             [],
         )
 
-    lines = ["Here are the best matching products from our verified catalog (offline AI summary):"]
+    lines = ["Here are the best matching products from our catalog (offline AI summary):"]
     recommended = []
     by_id = {str(p["raw"]["_id"]): p for p in products_with_offers}
     for m in matched:
@@ -89,9 +119,13 @@ def _fallback_chat_reply(message, products_with_offers):
         raw = entry["raw"]
         summary = entry["summary"]
         best = summary.get("best_verified_deal")
-        merchant_note = f" (best offer ₹{best['total_price']:,.2f} at {best['merchant_name']})" if best else ""
+        if best and best.get("total_price") is not None:
+            status_tag = "Demo Estimate" if best.get("is_demo") else best.get("source_label", "Verified")
+            merchant_note = f" (₹{best['total_price']:,.2f} at {best['merchant_name']} — {status_tag})"
+        else:
+            merchant_note = " (verified live price unavailable)"
         lines.append(
-            f"• {raw['name']} — ₹{float(raw['price']):,.2f}{merchant_note} [{ 'In stock' if raw.get('stock', 0) > 0 else 'Out of stock' }]"
+            f"• {raw['name']} — ₹{float(raw['price']):,.2f}{merchant_note} [{'In stock' if raw.get('stock', 0) > 0 else 'Out of stock'}]"
         )
         recommended.append(_serialize_ai_product(raw, summary))
 
@@ -187,6 +221,8 @@ def chat():
                 "rating": 1,
                 "stock": 1,
                 "specs": 1,
+                "variants": 1,
+                "default_variant": 1,
                 "is_trending": 1,
                 "image_url": 1,
                 "image_filename": 1,
@@ -219,15 +255,23 @@ def chat():
         products_with_offers.append({"raw": product, "summary": summary, "catalog": serialized_catalog})
 
         best = summary.get("best_verified_deal")
+        cheapest_verified = summary.get("cheapest_verified_offer")
         product_details.append({
             "name": product.get("name", ""),
             "brand": product.get("brand", ""),
+            "model_number": product.get("model_number", ""),
             "description": product.get("description", ""),
             "category": product.get("category", ""),
-            "price": product.get("price", 0),
+            "catalog_price": product.get("price", 0),
+            "cheapest_verified_price": cheapest_verified["total_price"] if cheapest_verified else None,
+            "cheapest_verified_merchant": cheapest_verified["merchant_name"] if cheapest_verified else None,
             "lowest_offer_price": summary["lowest_total_price"],
             "best_merchant": best["merchant_name"] if best else None,
             "offers_is_demo": bool(best and best.get("is_demo")),
+            "price_status": best.get("price_status") if best else "unavailable",
+            "match_label": best.get("match_label") if best else "No exact match found.",
+            "last_updated": best.get("last_updated") if best else None,
+            "url_label": best.get("url_label") if best else None,
             "specs": product.get("specs", {}),
             "availability": "In stock" if product.get("stock", 0) > 0 else "Out of stock",
         })
@@ -252,13 +296,15 @@ Help customers:
 - Guide users to view product details, compare offers, or send a product enquiry.
 
 IMPORTANT RULES:
-1. Use ONLY the supplied product and offer information.
-2. NEVER invent products, prices, discounts, specifications, or reviews.
+1. Use ONLY the supplied product, specification, and offer information.
+2. NEVER invent products, live prices, discounts, product URLs, specifications, or reviews.
 3. Always show prices in Indian Rupees (₹).
 4. Never reveal exact stock quantities.
-5. Clearly state if an offer is marked as demo/sample catalog data when `offers_is_demo` is true.
-6. If information is unavailable, explain that honestly.
-7. Be concise, structured, and helpful.
+5. Clearly distinguish verified prices (`price_status == "verified"`) from simulated estimates (`offers_is_demo == true` or `price_status == "demo_estimate"`). NEVER describe a demo estimate as a verified live price.
+6. If `price_status` is `"unavailable"` or `"expired"`, or `cheapest_verified_price` is null, state honestly that a verified live price is currently unavailable or expired.
+7. Never claim unsupported specifications that are not present in `specs` or `description`.
+8. If `url_label` starts with "Search on", clarify it is a marketplace search link, not an exact product page.
+9. Be concise, structured, and helpful.
 
 AVAILABLE PRODUCTS:
 {json.dumps(product_details, ensure_ascii=False)}
@@ -382,12 +428,22 @@ def ai_compare_products():
 
     cheapest = min(products, key=lambda x: x["summary"]["lowest_total_price"])
     match = match_score(products[0]["doc"], products[1]["doc"])
-    comparison_summary = (
-        f"Between the compared items, {cheapest['doc']['name']} offers the lowest verified total price at "
-        f"₹{cheapest['summary']['lowest_total_price']:,.2f}."
-    )
-    if match["variant_conflict"]:
+    cheapest_best = cheapest["summary"].get("best_verified_deal")
+    if cheapest_best and not cheapest_best.get("is_demo") and cheapest_best.get("price_status") == "verified":
+        comparison_summary = (
+            f"Between the compared items, {cheapest['doc']['name']} offers the lowest verified total price at "
+            f"₹{cheapest_best['total_price']:,.2f}."
+        )
+    else:
+        comparison_summary = (
+            f"Between the compared items, {cheapest['doc']['name']} shows the lowest listed price at "
+            f"₹{cheapest['summary']['lowest_total_price']:,.2f} "
+            f"(Demo Estimate / no live verified offer available)."
+        )
+    if match.get("variant_conflict"):
         comparison_summary += " Note: These appear to be different variants of the same model."
+    elif not match.get("exact_match"):
+        comparison_summary += " Note: These are different products (not an exact match)."
 
     return jsonify({
         "summary": comparison_summary,

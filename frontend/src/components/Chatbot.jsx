@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api, errorMessage, formatPrice } from "../lib/api";
+import { formatUpdatedAt } from "../lib/offerMeta";
 import PlatformLogo from "./PlatformLogo";
 import ProductImage from "./ProductImage";
 
@@ -181,6 +182,8 @@ export default function Chatbot({ onSelectProduct, open: controlledOpen, onOpenC
                       {item.products.map((product) => {
                         const slug = product.best_merchant_slug || inferSlug(product.best_merchant);
                         const isDemo = Boolean(product.best_deal_is_demo);
+                        const isUnavailable = Boolean(product.price_unavailable);
+                        const updatedAt = formatUpdatedAt(product.best_deal_last_updated);
                         return (
                           <div
                             key={product.id}
@@ -229,15 +232,18 @@ export default function Chatbot({ onSelectProduct, open: controlledOpen, onOpenC
                                     />
                                   )}
                                   <span>{product.best_merchant}</span>
-                                  <span className={`ml-auto ${isDemo ? "badge-demo" : "badge-live"}`}>
-                                    {isDemo ? "Demo Estimate" : product.best_deal_label || "Verified"}
+                                  <span className={`ml-auto ${isDemo || isUnavailable ? "badge-demo" : "badge-live"}`}>
+                                    {isUnavailable ? "Price unavailable" : isDemo ? "Demo Estimate" : product.best_deal_label || "Verified"}
                                   </span>
                                 </div>
                               )}
+                              {updatedAt && (
+                                <p className="mt-1 text-[10px] text-slate-400">Updated {updatedAt}</p>
+                              )}
 
                               <div className="mt-2.5 flex items-center justify-between gap-2">
-                                <span className="text-lg font-extrabold text-slate-900">
-                                  {formatPrice(product.lowest_total_price || product.price)}
+                                <span className={`font-extrabold ${isUnavailable ? "text-sm text-slate-500" : "text-lg text-slate-900"}`}>
+                                  {isUnavailable ? "Price unavailable" : formatPrice(product.lowest_total_price || product.price)}
                                 </span>
                                 <a
                                   href={`/compare?ids=${product.id}`}

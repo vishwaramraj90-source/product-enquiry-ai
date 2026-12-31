@@ -143,9 +143,9 @@ describe("PricePilot AI Search & Compare Pages", () => {
     expect(sortSelect).toHaveValue("asc");
     await user.selectOptions(sortSelect, "desc");
     expect(sortSelect).toHaveValue("desc");
-    const dealLinks = t.getAllByRole("link", { name: /View Deal/i });
-    expect(dealLinks[0]).toHaveAttribute("href", "https://www.amazon.in/s?k=Boat+Rockerz");
-    expect(dealLinks[1]).toHaveAttribute("href", "https://www.flipkart.com/search?q=Boat+Rockerz");
+    const searchLinks = t.getAllByRole("link", { name: /Search on /i });
+    expect(searchLinks[0]).toHaveAttribute("href", "https://www.amazon.in/s?k=Boat+Rockerz");
+    expect(searchLinks[1]).toHaveAttribute("href", "https://www.flipkart.com/search?q=Boat+Rockerz");
   });
 
   it("renders ProductDetailPage offer table with platform logos", async () => {
@@ -265,7 +265,7 @@ describe("PricePilot AI Search & Compare Pages", () => {
     expect(screen.getByText("Available Amazon Categories")).toBeInTheDocument();
     expect(screen.getByText("Echo Dot Smart Speaker")).toBeInTheDocument();
     expect(screen.getByText("★ 4.6")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /View Deal/i })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: /Search on Amazon/i })).toHaveAttribute(
       "href",
       "https://www.amazon.in/s?k=Echo+Dot"
     );

@@ -1,5 +1,6 @@
 import { Link } from "react-router-dom";
 import { formatPrice } from "../lib/api";
+import { formatUpdatedAt, getOfferUrlLabel } from "../lib/offerMeta";
 import PlatformLogo from "./PlatformLogo";
 import ProductImage from "./ProductImage";
 
@@ -35,21 +36,47 @@ export default function ProductCard({
     ? platformOffer.product_url
     : product.best_deal_url;
 
+  const isPriceUnavailable = Boolean(
+    platformOffer ? platformOffer.is_unavailable || platformOffer.total_price == null : product.price_unavailable
+  );
+  const isExpiredOffer = Boolean(platformOffer ? platformOffer.is_expired : false);
+  const dealUrlLabel = platformOffer
+    ? getOfferUrlLabel(platformOffer, displayMerchantName)
+    : product.best_deal_url_label ||
+      (product.best_deal_is_search_url && displayMerchantName
+        ? `Search on ${displayMerchantName}`
+        : "View Deal");
+  const lastUpdatedLabel = formatUpdatedAt(
+    platformOffer ? platformOffer.last_updated : product.best_deal_last_updated
+  );
+  const matchLabel = platformOffer ? platformOffer.match_label : product.best_deal_match_label;
+
   const hasVerifiedDiscount = Boolean(
-    product.mrp && Number(product.mrp) > Number(displayPrice)
+    !isPriceUnavailable &&
+    !isDemoOffer &&
+    !isExpiredOffer &&
+    product.mrp &&
+    Number(product.mrp) > Number(displayPrice)
   );
   const discountPct = hasVerifiedDiscount
     ? Math.round(((Number(product.mrp) - Number(displayPrice)) / Number(product.mrp)) * 100)
     : 0;
 
-  const offerPrices = (product.available_platforms || [])
-    .filter((o) => String(o.availability || "").toLowerCase() === "in stock")
-    .map((o) => Number(o.total_price || o.price || 0))
+  const verifiedOfferPrices = (product.available_platforms || [])
+    .filter(
+      (o) =>
+        !o.is_demo &&
+        !o.is_expired &&
+        !o.is_unavailable &&
+        o.total_price != null &&
+        String(o.availability || "").toLowerCase() === "in stock"
+    )
+    .map((o) => Number(o.total_price))
     .filter((n) => n > 0);
-  const highestOffer = offerPrices.length > 1 ? Math.max(...offerPrices) : 0;
+  const highestVerifiedOffer = verifiedOfferPrices.length > 1 ? Math.max(...verifiedOfferPrices) : 0;
   const savingsVsHighest =
-    !platformOffer && highestOffer > Number(displayPrice)
-      ? Math.round(highestOffer - Number(displayPrice))
+    !platformOffer && !isDemoOffer && highestVerifiedOffer > Number(displayPrice)
+      ? Math.round(highestVerifiedOffer - Number(displayPrice))
       : 0;
 
   return (
@@ -124,21 +151,34 @@ export default function ProductCard({
             {sourceLabel && (
               <span
                 className={`ml-auto rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                  isDemoOffer
+                  isDemoOffer || isExpiredOffer || isPriceUnavailable
                     ? "bg-amber-50 text-amber-800 ring-1 ring-amber-200/80"
                     : "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200/80"
                 }`}
               >
-                {isDemoOffer ? "Demo Estimate" : sourceLabel}
+                {isPriceUnavailable
+                  ? "Price unavailable"
+                  : isExpiredOffer
+                  ? "Expired Price"
+                  : isDemoOffer
+                  ? "Demo Estimate"
+                  : sourceLabel}
               </span>
             )}
           </div>
         )}
 
+        {(matchLabel || lastUpdatedLabel) && (
+          <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1 text-[10px] text-slate-400">
+            {matchLabel && !isDemoOffer && <span>Match: {matchLabel}</span>}
+            {lastUpdatedLabel && <span className="ml-auto">Updated {lastUpdatedLabel}</span>}
+          </div>
+        )}
+
         {/* Current price, verified MRP, savings & delivery */}
         <div className="mt-3 flex flex-wrap items-baseline gap-2">
-          <span className="text-xl font-extrabold text-slate-900">
-            {formatPrice(displayPrice)}
+          <span className={`text-xl font-extrabold ${isPriceUnavailable ? "text-slate-500 text-base" : "text-slate-900"}`}>
+            {isPriceUnavailable ? "Price unavailable" : formatPrice(displayPrice)}
           </span>
           {hasVerifiedDiscount && (
             <span className="text-xs text-slate-400 line-through">
@@ -150,10 +190,12 @@ export default function ProductCard({
               Save {formatPrice(savingsVsHighest)}
             </span>
           )}
-          {platformOffer && (
+          {platformOffer && !isPriceUnavailable && (
             <span className="text-[11px] font-medium text-slate-500">
               {platformOffer.delivery_charge > 0
                 ? `(incl. ${formatPrice(platformOffer.delivery_charge)} delivery)`
+                : platformOffer.delivery_known === false
+                ? "Delivery est."
                 : "Free delivery"}
             </span>
           )}
@@ -168,7 +210,7 @@ export default function ProductCard({
                 rel="noopener noreferrer"
                 className="btn-primary flex-1 py-2 text-xs"
               >
-                View Deal ↗
+                {dealUrlLabel} ↗
               </a>
             ) : (
               <Link

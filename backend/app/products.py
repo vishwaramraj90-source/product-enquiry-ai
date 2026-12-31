@@ -128,8 +128,14 @@ def _public_product(doc, offer_summary=None, platform_filter=None):
         data["best_merchant"] = best["merchant_name"] if best else None
         data["best_merchant_slug"] = best["merchant_slug"] if best else None
         data["best_deal_url"] = best.get("product_url") if best else None
+        data["best_deal_url_label"] = best.get("url_label") if best else None
+        data["best_deal_is_search_url"] = bool(best.get("is_search_url", False)) if best else False
         data["best_deal_is_demo"] = bool(best.get("is_demo", False)) if best else False
         data["best_deal_label"] = offer_summary.get("best_deal_label")
+        data["best_deal_match_label"] = best.get("match_label") if best else None
+        data["best_deal_last_updated"] = best.get("last_updated") if best else None
+        data["price_unavailable"] = bool(offer_summary.get("price_unavailable", False))
+        data["verified_offer_count"] = offer_summary.get("verified_offer_count", 0)
         data["data_status"] = offer_summary.get("data_status")
         data["offer_count"] = offer_summary["offer_count"]
         data["available_platforms"] = [
@@ -141,9 +147,19 @@ def _public_product(doc, offer_summary=None, platform_filter=None):
                 "total_price": o["total_price"],
                 "availability": o["availability"],
                 "product_url": o.get("product_url", ""),
+                "url_type": o.get("url_type"),
+                "is_search_url": bool(o.get("is_search_url", False)),
+                "url_label": o.get("url_label"),
                 "variant_key": o.get("variant_key", "Standard"),
                 "is_demo": bool(o.get("is_demo", False)),
+                "is_expired": bool(o.get("is_expired", False)),
+                "is_unavailable": bool(o.get("is_unavailable", False)),
+                "is_verified": bool(o.get("is_verified", False)),
+                "exact_match": bool(o.get("exact_match", False)),
+                "match_label": o.get("match_label"),
+                "price_status": o.get("price_status"),
                 "source_label": o.get("source_label"),
+                "last_updated": o.get("last_updated"),
             }
             for o in offer_summary.get("offers", [])
         ]
@@ -453,8 +469,12 @@ def get_product_public(product_id):
     summary = summarize_offers(doc, offers)
     product_payload = _public_product(doc, offer_summary=summary)
     product_payload["offers"] = summary["offers"]
+    product_payload["rejected_offers"] = summary.get("rejected_offers", [])
+    product_payload["marketplace_coverage"] = summary.get("marketplace_coverage", [])
+    product_payload["cheapest_verified_offer"] = summary.get("cheapest_verified_offer")
     product_payload["best_verified_deal"] = summary["best_verified_deal"]
     product_payload["verified_savings"] = summary["verified_savings"]
+    product_payload["savings_basis"] = summary.get("savings_basis", "none")
 
     return jsonify({"product": product_payload}), 200
 

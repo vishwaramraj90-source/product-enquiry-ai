@@ -6,6 +6,7 @@ import Navbar from "../components/Navbar";
 import PlatformLogo from "../components/PlatformLogo";
 import ProductImage from "../components/ProductImage";
 import { api, errorMessage, formatPrice } from "../lib/api";
+import { formatUpdatedAt } from "../lib/offerMeta";
 
 const SAMPLE_PROMPTS = [
   "Best headphones under ₹2000",
@@ -144,7 +145,11 @@ export default function AssistantPage() {
                     {item.products.map((prod) => {
                       const slug = prod.best_merchant_slug || inferSlug(prod.best_merchant);
                       const isDemo = Boolean(prod.best_deal_is_demo);
-                      const priceLabel = prod.best_deal_label || (isDemo ? "Demo Estimate" : "Catalog Price");
+                      const isUnavailable = Boolean(prod.price_unavailable);
+                      const priceLabel = isUnavailable
+                        ? "Price unavailable"
+                        : prod.best_deal_label || (isDemo ? "Demo Estimate" : "Catalog Price");
+                      const updatedAt = formatUpdatedAt(prod.best_deal_last_updated);
                       return (
                         <div
                           key={prod.id}
@@ -156,13 +161,16 @@ export default function AssistantPage() {
                           <div className="min-w-0 flex-1 space-y-1">
                             <p className="truncate font-bold text-slate-900">{prod.name}</p>
                             <div className="flex flex-wrap items-center gap-2">
-                              <span className="text-sm font-extrabold text-brand">
-                                {formatPrice(prod.lowest_total_price || prod.price)}
+                              <span className={`text-sm font-extrabold ${isUnavailable ? "text-slate-500" : "text-brand"}`}>
+                                {isUnavailable ? "Price unavailable" : formatPrice(prod.lowest_total_price || prod.price)}
                               </span>
-                              <span className={isDemo ? "badge-demo" : "badge-live"}>
+                              <span className={isDemo || isUnavailable ? "badge-demo" : "badge-live"}>
                                 {isDemo ? "Demo Estimate" : priceLabel}
                               </span>
                             </div>
+                            {updatedAt && (
+                              <p className="text-[10px] text-slate-400">Updated {updatedAt}</p>
+                            )}
                             {prod.best_merchant && (
                               <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
                                 {slug && <PlatformLogo slug={slug} name={prod.best_merchant} size="xs" showName={false} />}

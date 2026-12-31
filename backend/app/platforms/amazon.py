@@ -3,6 +3,7 @@ import hmac
 import json
 from datetime import datetime, timezone
 
+from ..ai_modules.matching import evaluate_offer_match
 from .base import PlatformAdapter
 
 
@@ -66,6 +67,54 @@ def _sign_paapi_headers(host, region, access_key, secret_key, payload_bytes, now
     }
 
 
+def _parse_amazon_candidate(item, product_doc):
+    listings = ((item.get("Offers") or {}).get("Listings")) or []
+    if not listings:
+        return None
+    listing = listings[0]
+    amount = (listing.get("Price") or {}).get("Amount")
+    if amount is None:
+        return None
+
+    delivery_info = listing.get("DeliveryInfo") or {}
+    free_ship = bool(delivery_info.get("IsFreeShippingEligible", False))
+    avail_info = listing.get("Availability") or {}
+    avail_type = str(avail_info.get("Type") or "").lower()
+    avail_msg = str(avail_info.get("Message") or "").lower()
+    in_stock = avail_type == "now" or ("in stock" in avail_msg and "out of stock" not in avail_msg)
+
+    item_info = item.get("ItemInfo") or {}
+    title = ((item_info.get("Title") or {}).get("DisplayValue")) or ""
+    byline = item_info.get("ByLineInfo") or {}
+    brand = ((byline.get("Brand") or {}).get("DisplayValue")) or ((byline.get("Manufacturer") or {}).get("DisplayValue")) or ""
+    mfg_info = item_info.get("ManufactureInfo") or {}
+    model_number = ((mfg_info.get("Model") or {}).get("DisplayValue")) or ((mfg_info.get("ItemPartNumber") or {}).get("DisplayValue")) or ""
+    sku = str(item.get("ASIN") or "").strip()
+
+    # Only use a DetailPageURL when returned by Amazon PA-API (never invent product URLs)
+    detail_url = str(item.get("DetailPageURL") or "").strip()
+
+    candidate = {
+        "price": float(amount),
+        "delivery_charge": 0.0,
+        "delivery_estimated": not free_ship,
+        "availability": "In stock" if in_stock else "Out of stock",
+        "product_url": detail_url,
+        "variant_key": str(product_doc.get("default_variant") or "Standard"),
+        "source": "amazon_paapi",
+        "last_updated": datetime.now(timezone.utc),
+    }
+    if title:
+        candidate["matched_title"] = str(title).strip()
+    if brand:
+        candidate["brand"] = str(brand).strip()
+    if model_number:
+        candidate["model_number"] = str(model_number).strip()
+    if sku:
+        candidate["sku"] = sku
+    return candidate
+
+
 class AmazonAdapter(PlatformAdapter):
     slug = "amazon"
     display_name = "Amazon"
@@ -95,8 +144,11 @@ class AmazonAdapter(PlatformAdapter):
             "PartnerTag": partner_tag,
             "PartnerType": "Associates",
             "Marketplace": "www.amazon.in",
-            "ItemCount": 1,
+            "ItemCount": 5,
             "Resources": [
+                "ItemInfo.Title",
+                "ItemInfo.ByLineInfo",
+                "ItemInfo.ManufactureInfo",
                 "Offers.Listings.Price",
                 "Offers.Listings.DeliveryInfo.IsFreeShippingEligible",
                 "Offers.Listings.Availability.Type",
@@ -116,32 +168,25 @@ class AmazonAdapter(PlatformAdapter):
         if not items:
             return None
 
-        item = items[0]
-        listings = ((item.get("Offers") or {}).get("Listings")) or []
-        if not listings:
-            return None
-        listing = listings[0]
-        amount = ((listing.get("Price") or {}).get("Amount"))
-        if amount is None:
+        candidates = [c for c in (_parse_amazon_candidate(it, product_doc) for it in items) if c]
+        if not candidates:
             return None
 
-        delivery_info = listing.get("DeliveryInfo") or {}
-        free_ship = bool(delivery_info.get("IsFreeShippingEligible", False))
-        avail_info = listing.get("Availability") or {}
-        avail_type = str(avail_info.get("Type") or "").lower()
-        avail_msg = str(avail_info.get("Message") or "").lower()
-        in_stock = avail_type == "now" or ("in stock" in avail_msg and "out of stock" not in avail_msg)
+        # Prefer strict exact match across brand/name/model/SKU/variant; reject conflicting products
+        has_metadata = any(
+            c.get("matched_title") or c.get("brand") or c.get("model_number") or c.get("sku")
+            for c in candidates
+        )
+        if has_metadata:
+            exact = self._select_best_exact_candidate(product_doc, candidates)
+            return exact
 
-        return {
-            "price": float(amount),
-            "delivery_charge": 0.0,
-            "delivery_estimated": not free_ship,
-            "availability": "In stock" if in_stock else "Out of stock",
-            "product_url": item.get("DetailPageURL") or self.search_url(product_doc),
-            "variant_key": str(product_doc.get("default_variant") or "Standard"),
-            "source": "amazon_paapi",
-            "last_updated": datetime.now(timezone.utc),
-        }
+        # Minimal API response without item metadata: return first offer with conflict check
+        first = candidates[0]
+        evaluation = evaluate_offer_match(product_doc, {**first, "is_demo": False})
+        if evaluation["conflicts"] and "insufficient_exact_identifiers" not in evaluation["conflicts"]:
+            return None
+        return first
 
     def _build_demo_offer(self, product_doc, fallback_reason="credentials_missing"):
         return self._deterministic_demo_offer(

@@ -5,28 +5,16 @@ import Navbar from "../components/Navbar";
 import PlatformLogo from "../components/PlatformLogo";
 import ProductImage from "../components/ProductImage";
 import { api, errorMessage, formatPrice } from "../lib/api";
+import {
+  computeVerifiedSavings,
+  formatUpdatedAt,
+  getMatchBadge,
+  getOfferBadge,
+  getOfferUrlLabel,
+} from "../lib/offerMeta";
 
 function computeSavingsVsHighest(item) {
-  const offers = (item.offers || []).filter(
-    (o) => String(o.availability || "").toLowerCase() === "in stock"
-  );
-  if (offers.length >= 2) {
-    const totals = offers.map((o) => Number(o.total_price ?? o.price ?? 0));
-    const minTotal = Math.min(...totals);
-    const maxTotal = Math.max(...totals);
-    if (maxTotal > minTotal) {
-      return { amount: Math.round((maxTotal - minTotal) * 100) / 100, highest: maxTotal, source: "highest_offer" };
-    }
-  }
-  if (Number(item.verified_savings || 0) > 0) {
-    return { amount: Number(item.verified_savings), highest: null, source: "verified" };
-  }
-  return { amount: 0, highest: null, source: null };
-}
-
-function sourceBadgeLabel(offer) {
-  if (offer.is_demo) return "Demo Estimate";
-  return offer.source_label || "Official API";
+  return computeVerifiedSavings(item);
 }
 
 export default function ComparePage() {
@@ -119,25 +107,44 @@ export default function ComparePage() {
 
   function sortedOffers(item) {
     const list = [...(item.offers || [])];
-    list.sort((a, b) =>
-      offerSort === "asc"
-        ? Number(a.total_price) - Number(b.total_price)
-        : Number(b.total_price) - Number(a.total_price)
-    );
+    list.sort((a, b) => {
+      const aVal = a.total_price != null ? Number(a.total_price) : Number.POSITIVE_INFINITY;
+      const bVal = b.total_price != null ? Number(b.total_price) : Number.POSITIVE_INFINITY;
+      return offerSort === "asc" ? aVal - bVal : bVal - aVal;
+    });
     return list;
   }
 
   function renderOfferList(item) {
-    const lowestOfferTotal = item.best_verified_deal?.total_price ?? item.lowest_total_price;
+    const cheapestVerified = item.cheapest_verified_offer || null;
+    const bestDeal = item.best_verified_deal || null;
+    const coverage = item.marketplace_coverage || [];
+    const missingMarkets = coverage.filter((c) => c.status === "no_exact_match");
+
     return (
       <div className="space-y-2.5">
         {sortedOffers(item).map((o) => {
-          const isBest =
-            String(o.availability || "").toLowerCase() === "in stock" &&
-            Number(o.total_price) === Number(lowestOfferTotal) &&
-            o.merchant_slug === (item.best_verified_deal?.merchant_slug || o.merchant_slug);
+          const badge = getOfferBadge(o);
+          const matchBadge = getMatchBadge(o);
+          const urlLabel = getOfferUrlLabel(o);
+          const updatedAt = formatUpdatedAt(o.last_updated);
+          const isUnavailable = o.is_unavailable || o.price_status === "unavailable" || o.total_price == null;
+          const isBestVerified = Boolean(
+            cheapestVerified &&
+            o.merchant_slug === cheapestVerified.merchant_slug &&
+            o.variant_key === (cheapestVerified.variant_key || o.variant_key) &&
+            !o.is_demo &&
+            !o.is_expired
+          );
+          const isLowestDisplay = Boolean(
+            !cheapestVerified &&
+            bestDeal &&
+            !isUnavailable &&
+            o.merchant_slug === bestDeal.merchant_slug &&
+            o.variant_key === (bestDeal.variant_key || o.variant_key)
+          );
           const discountPct =
-            item.mrp && Number(item.mrp) > Number(o.total_price)
+            !isUnavailable && !o.is_demo && !o.is_expired && item.mrp && Number(item.mrp) > Number(o.total_price)
               ? Math.round(((Number(item.mrp) - Number(o.total_price)) / Number(item.mrp)) * 100)
               : 0;
 
@@ -145,50 +152,97 @@ export default function ComparePage() {
             <div
               key={`${o.merchant_slug}-${o.variant_key}`}
               className={`rounded-xl border p-2.5 text-xs ${
-                isBest
-                  ? "border-emerald-300 bg-emerald-50/60"
+                isBestVerified
+                  ? "border-emerald-300 bg-emerald-50/70"
+                  : isLowestDisplay
+                  ? "border-amber-200 bg-amber-50/40"
                   : "border-slate-100 bg-slate-50/60"
               }`}
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <PlatformLogo slug={o.merchant_slug} name={o.merchant_name} size="xs" />
-                  {isBest && (
+                  {isBestVerified && (
+                    <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-extrabold text-white">
+                      BEST VERIFIED
+                    </span>
+                  )}
+                  {isLowestDisplay && (
                     <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-extrabold text-white">
                       BEST DEAL
                     </span>
                   )}
-                  <span className={o.is_demo ? "badge-demo" : "badge-live"}>
-                    {sourceBadgeLabel(o)}
-                  </span>
+                  <span className={badge.className}>{badge.label}</span>
+                  {matchBadge && !o.is_demo && matchBadge.label !== badge.label && (
+                    <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${matchBadge.className}`}>
+                      {matchBadge.label}
+                    </span>
+                  )}
                 </div>
-                <span className="font-extrabold text-slate-900">
-                  {formatPrice(o.total_price)}
+                <span className={`font-extrabold ${isUnavailable ? "text-slate-500" : "text-slate-900"}`}>
+                  {isUnavailable ? "Price unavailable" : formatPrice(o.total_price)}
                 </span>
               </div>
 
               <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
                 <span>
-                  Price {formatPrice(o.price)}
-                  {discountPct > 0 ? ` (${discountPct}% OFF)` : ""}
-                  {o.delivery_charge > 0
-                    ? ` + ${formatPrice(o.delivery_charge)} delivery`
-                    : " · Free delivery"}
+                  {isUnavailable ? (
+                    "Verified price unavailable"
+                  ) : (
+                    <>
+                      Price {formatPrice(o.price)}
+                      {discountPct > 0 ? ` (${discountPct}% OFF)` : ""}
+                      {o.delivery_charge > 0
+                        ? ` + ${formatPrice(o.delivery_charge)} delivery`
+                        : o.delivery_known === false
+                        ? " · Delivery est."
+                        : " · Free delivery"}
+                      {o.availability ? ` · ${o.availability}` : ""}
+                    </>
+                  )}
                 </span>
-                {o.product_url && (
+                {o.product_url && urlLabel && (
                   <a
                     href={o.product_url}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="font-bold text-brand hover:underline"
                   >
-                    View Deal ↗
+                    {urlLabel} ↗
                   </a>
                 )}
               </div>
+
+              {updatedAt && (
+                <p className="mt-1 text-[10px] text-slate-400">
+                  Source: {o.merchant_name} · Last updated {updatedAt}
+                </p>
+              )}
             </div>
           );
         })}
+
+        {missingMarkets.map((m) => (
+          <div
+            key={`missing-${m.merchant_slug}`}
+            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed border-slate-200 bg-white px-2.5 py-2 text-[11px] text-slate-500"
+          >
+            <div className="flex items-center gap-1.5">
+              <PlatformLogo slug={m.merchant_slug} name={m.merchant_name} size="xs" />
+              <span className="font-medium text-slate-500">No exact match found.</span>
+            </div>
+            {m.search_url && (
+              <a
+                href={m.search_url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-semibold text-brand hover:underline"
+              >
+                {m.search_label} ↗
+              </a>
+            )}
+          </div>
+        ))}
       </div>
     );
   }
@@ -417,8 +471,8 @@ export default function ComparePage() {
                                 name={i.best_verified_deal.merchant_name}
                                 size="xs"
                               />
-                              <span className={i.best_verified_deal.is_demo ? "badge-demo" : "badge-live"}>
-                                {sourceBadgeLabel(i.best_verified_deal)}
+                              <span className={getOfferBadge(i.best_verified_deal).className}>
+                                {getOfferBadge(i.best_verified_deal).label}
                               </span>
                             </div>
                           )}
@@ -427,7 +481,7 @@ export default function ComparePage() {
                     </tr>
                   )}
                   <tr>
-                    <td className="px-4 py-3 font-medium text-slate-500">Savings vs Highest Offer</td>
+                    <td className="px-4 py-3 font-medium text-slate-500">Savings (Verified Offers)</td>
                     {items.map((i) => {
                       const savings = computeSavingsVsHighest(i);
                       return (
@@ -437,14 +491,20 @@ export default function ComparePage() {
                               <span className="inline-flex rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-bold text-emerald-700 ring-1 ring-emerald-200">
                                 Save {formatPrice(savings.amount)}
                               </span>
-                              {savings.highest && (
+                              {savings.highest ? (
                                 <p className="mt-1 text-[11px] font-medium text-slate-500">
-                                  vs {formatPrice(savings.highest)} highest
+                                  vs {formatPrice(savings.highest)} highest verified
                                 </p>
-                              )}
+                              ) : savings.basis === "verified_vs_mrp" ? (
+                                <p className="mt-1 text-[11px] font-medium text-slate-500">
+                                  vs verified MRP
+                                </p>
+                              ) : null}
                             </div>
                           ) : (
-                            "—"
+                            <span className="text-xs font-normal text-slate-400">
+                              No comparable verified prices
+                            </span>
                           )}
                         </td>
                       );

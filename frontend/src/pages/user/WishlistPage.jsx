@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import Alert from "../../components/Alert";
 import Footer from "../../components/Footer";
@@ -13,6 +13,7 @@ export default function WishlistPage() {
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
   const [alertBusyId, setAlertBusyId] = useState("");
+  const alertLockRef = useRef(false);
 
   const load = useCallback(() => {
     setLoading(true);
@@ -37,6 +38,8 @@ export default function WishlistPage() {
   }
 
   async function quickAlert(item) {
+    if (alertLockRef.current || alertBusyId === item.product_id) return;
+    alertLockRef.current = true;
     setAlertBusyId(item.product_id);
     setError("");
     setSuccess("");
@@ -51,8 +54,16 @@ export default function WishlistPage() {
         `Quick Price Alert set for ${item.name} at ${formatPrice(suggestedTarget)} (10% below current price).`
       );
     } catch (err) {
-      setError(errorMessage(err, "Could not set quick price alert."));
+      if (err.response?.status === 409) {
+        setError(
+          err.response?.data?.error ||
+            `An active price alert already exists for ${item.name} at ${formatPrice(suggestedTarget)}.`
+        );
+      } else {
+        setError(errorMessage(err, "Could not set quick price alert."));
+      }
     } finally {
+      alertLockRef.current = false;
       setAlertBusyId("");
     }
   }

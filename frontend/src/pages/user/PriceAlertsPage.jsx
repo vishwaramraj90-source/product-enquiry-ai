@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import Alert from "../../components/Alert";
 import Footer from "../../components/Footer";
@@ -15,8 +15,14 @@ export default function PriceAlertsPage() {
   const [editingId, setEditingId] = useState(null);
   const [editForm, setEditForm] = useState({ product_id: "", variant_key: "", target_price: "" });
   const [loading, setLoading] = useState(true);
+  const [creating, setCreating] = useState(false);
+  const [savingEditId, setSavingEditId] = useState("");
+  const [busyAlertId, setBusyAlertId] = useState("");
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
+
+  const createLockRef = useRef(false);
+  const initializedRef = useRef(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -28,7 +34,8 @@ export default function PriceAlertsPage() {
       setAlerts(alertRes.data.alerts || []);
       const prods = prodRes.data.products || [];
       setProducts(prods);
-      if (prods.length && !productId) {
+      if (prods.length && !initializedRef.current) {
+        initializedRef.current = true;
         setProductId(prods[0].id);
         setTargetPrice(String(Math.max(1, Math.round((prods[0].lowest_total_price || prods[0].price) * 0.9))));
       }
@@ -37,7 +44,7 @@ export default function PriceAlertsPage() {
     } finally {
       setLoading(false);
     }
-  }, [productId]);
+  }, []);
 
   useEffect(() => {
     load();
@@ -53,16 +60,36 @@ export default function PriceAlertsPage() {
 
   async function handleCreate(event) {
     event.preventDefault();
+    if (createLockRef.current || creating) return;
+
     setError("");
     setSuccess("");
+    const parsedTarget = Number(targetPrice);
+    if (!productId) {
+      setError("Select a product.");
+      return;
+    }
+    if (!Number.isFinite(parsedTarget) || parsedTarget <= 0) {
+      setError("Target price must be greater than 0.");
+      return;
+    }
+
+    createLockRef.current = true;
+    setCreating(true);
     try {
       const payload = {
         product_id: productId,
-        target_price: Number(targetPrice),
+        target_price: parsedTarget,
       };
       if (variantKey.trim()) payload.variant_key = variantKey.trim();
       const { data } = await api.post("/alerts", payload);
-      setAlerts((prev) => [data.alert, ...prev]);
+      if (data.alert) {
+        setAlerts((prev) =>
+          prev.some((a) => a.alert_id === data.alert.alert_id)
+            ? prev.map((a) => (a.alert_id === data.alert.alert_id ? data.alert : a))
+            : [data.alert, ...prev]
+        );
+      }
       setVariantKey("");
       setSuccess(
         data.alert?.status === "triggered"
@@ -70,7 +97,17 @@ export default function PriceAlertsPage() {
           : "Price alert created."
       );
     } catch (err) {
-      setError(errorMessage(err, "Could not create alert."));
+      if (err.response?.status === 409) {
+        setError(
+          err.response?.data?.error ||
+            "An active price alert already exists for this product, variant, and target price."
+        );
+      } else {
+        setError(errorMessage(err, "Could not create alert."));
+      }
+    } finally {
+      createLockRef.current = false;
+      setCreating(false);
     }
   }
 
@@ -85,8 +122,11 @@ export default function PriceAlertsPage() {
 
   async function saveEdit(event, alertId) {
     event.preventDefault();
+    if (savingEditId === alertId) return;
+
     setError("");
     setSuccess("");
+    setSavingEditId(alertId);
     try {
       const { data } = await api.patch(`/alerts/${alertId}`, {
         product_id: editForm.product_id,
@@ -98,25 +138,39 @@ export default function PriceAlertsPage() {
       setSuccess("Price alert updated and recalculated.");
     } catch (err) {
       setError(errorMessage(err, "Could not update alert."));
+    } finally {
+      setSavingEditId("");
     }
   }
 
   async function toggleStatus(alert) {
+    if (busyAlertId === alert.alert_id) return;
     const next = alert.status === "paused" ? "active" : "paused";
+    setError("");
+    setSuccess("");
+    setBusyAlertId(alert.alert_id);
     try {
       const { data } = await api.patch(`/alerts/${alert.alert_id}`, { status: next });
       setAlerts((prev) => prev.map((a) => (a.alert_id === alert.alert_id ? data.alert : a)));
     } catch (err) {
       setError(errorMessage(err, "Could not update alert."));
+    } finally {
+      setBusyAlertId("");
     }
   }
 
   async function removeAlert(alertId) {
+    if (busyAlertId === alertId) return;
+    setError("");
+    setSuccess("");
+    setBusyAlertId(alertId);
     try {
       await api.delete(`/alerts/${alertId}`);
       setAlerts((prev) => prev.filter((a) => a.alert_id !== alertId));
     } catch (err) {
       setError(errorMessage(err, "Could not delete alert."));
+    } finally {
+      setBusyAlertId("");
     }
   }
 
@@ -142,6 +196,7 @@ export default function PriceAlertsPage() {
               value={productId}
               onChange={(e) => handleProductSelect(e.target.value)}
               className="input"
+              disabled={creating}
               required
             >
               {products.map((p) => (
@@ -158,6 +213,7 @@ export default function PriceAlertsPage() {
               placeholder="e.g. Black / 128GB"
               value={variantKey}
               onChange={(e) => setVariantKey(e.target.value)}
+              disabled={creating}
               className="input"
             />
           </div>
@@ -166,15 +222,17 @@ export default function PriceAlertsPage() {
             <input
               type="number"
               min="1"
+              step="0.01"
               required
               value={targetPrice}
               onChange={(e) => setTargetPrice(e.target.value)}
+              disabled={creating}
               className="input"
             />
           </div>
           <div className="sm:col-span-4 flex justify-end">
-            <button type="submit" disabled={!productId} className="btn-primary">
-              Create Price Alert
+            <button type="submit" disabled={!productId || creating} className="btn-primary">
+              {creating ? "Creating..." : "Create Price Alert"}
             </button>
           </div>
         </form>
@@ -189,6 +247,7 @@ export default function PriceAlertsPage() {
           <div className="space-y-3">
             {alerts.map((a) => {
               const isEditing = editingId === a.alert_id;
+              const isBusy = busyAlertId === a.alert_id;
               return (
                 <div key={a.alert_id} className="card space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-4">
@@ -245,20 +304,27 @@ export default function PriceAlertsPage() {
                       </span>
                       <button
                         type="button"
+                        disabled={isBusy}
                         onClick={() => (isEditing ? setEditingId(null) : startEdit(a))}
                         className="btn-secondary py-1.5 text-xs"
                       >
                         {isEditing ? "Cancel" : "Edit"}
                       </button>
                       {a.status !== "triggered" && (
-                        <button type="button" onClick={() => toggleStatus(a)} className="btn-secondary py-1.5 text-xs">
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => toggleStatus(a)}
+                          className="btn-secondary py-1.5 text-xs"
+                        >
                           {a.status === "paused" ? "Resume" : "Pause"}
                         </button>
                       )}
                       <button
                         type="button"
+                        disabled={isBusy}
                         onClick={() => removeAlert(a.alert_id)}
-                        className="rounded-xl border border-red-200 px-3 py-1.5 text-xs font-semibold text-red-600 hover:bg-red-50"
+                        className="rounded-xl border border-red-200 px-3 py-1.5 text-xs font-semibold text-red-600 hover:bg-red-50 disabled:opacity-50"
                       >
                         Delete
                       </button>
@@ -275,6 +341,7 @@ export default function PriceAlertsPage() {
                         <select
                           className="input"
                           value={editForm.product_id}
+                          disabled={savingEditId === a.alert_id}
                           onChange={(e) => setEditForm((f) => ({ ...f, product_id: e.target.value }))}
                         >
                           {products.map((p) => (
@@ -288,6 +355,7 @@ export default function PriceAlertsPage() {
                           className="input"
                           placeholder="Optional"
                           value={editForm.variant_key}
+                          disabled={savingEditId === a.alert_id}
                           onChange={(e) => setEditForm((f) => ({ ...f, variant_key: e.target.value }))}
                         />
                       </div>
@@ -296,18 +364,29 @@ export default function PriceAlertsPage() {
                         <input
                           type="number"
                           min="1"
+                          step="0.01"
                           required
                           className="input"
                           value={editForm.target_price}
+                          disabled={savingEditId === a.alert_id}
                           onChange={(e) => setEditForm((f) => ({ ...f, target_price: e.target.value }))}
                         />
                       </div>
                       <div className="sm:col-span-4 flex justify-end gap-2">
-                        <button type="button" onClick={() => setEditingId(null)} className="btn-secondary py-1.5 text-xs">
+                        <button
+                          type="button"
+                          onClick={() => setEditingId(null)}
+                          disabled={savingEditId === a.alert_id}
+                          className="btn-secondary py-1.5 text-xs"
+                        >
                           Cancel
                         </button>
-                        <button type="submit" className="btn-primary py-1.5 text-xs">
-                          Save &amp; Recalculate
+                        <button
+                          type="submit"
+                          disabled={savingEditId === a.alert_id}
+                          className="btn-primary py-1.5 text-xs"
+                        >
+                          {savingEditId === a.alert_id ? "Saving..." : "Save & Recalculate"}
                         </button>
                       </div>
                     </form>

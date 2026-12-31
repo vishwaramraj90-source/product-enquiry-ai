@@ -52,6 +52,7 @@ def _ensure_indexes(db):
     db.price_history.create_index([("product_id", ASCENDING), ("recorded_at", ASCENDING)])
     db.wishlists.create_index([("user_id", ASCENDING), ("product_id", ASCENDING)], unique=True)
     db.price_alerts.create_index([("user_id", ASCENDING), ("product_id", ASCENDING)])
+    db.price_alerts.create_index([("user_id", ASCENDING), ("product_id", ASCENDING), ("status", ASCENDING)])
     db.price_alerts.create_index([("status", ASCENDING), ("product_id", ASCENDING)])
     db.recently_viewed.create_index([("user_id", ASCENDING), ("product_id", ASCENDING)], unique=True)
     db.recently_viewed.create_index([("user_id", ASCENDING), ("viewed_at", DESCENDING)])

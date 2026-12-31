@@ -22,9 +22,67 @@ logger = logging.getLogger(__name__)
 
 bp = Blueprint("wishlist_alerts", __name__)
 
+_ALERT_MUTATION_LOCK = threading.Lock()
+DUPLICATE_ALERT_MESSAGE = (
+    "An active price alert already exists for this product, variant, and target price."
+)
+
 
 def _norm_variant(value):
     return re.sub(r"[^a-z0-9]", "", str(value or "").strip().lower())
+
+
+def _canonical_alert_variant(variant_key, product_doc=None):
+    """Return a canonical variant token for duplicate detection across legacy and explicit alerts."""
+    norm = _norm_variant(variant_key)
+    if norm:
+        return norm
+    # Legacy alerts or quick-alerts omit variant_key; on single-variant / Standard products
+    # an omitted variant monitors the exact same offer as "Standard".
+    if product_doc:
+        variants = [
+            _norm_variant(v)
+            for v in (product_doc.get("variants") or [])
+            if _norm_variant(v)
+        ]
+        if not variants or variants == ["standard"]:
+            return "standard"
+        default_var = _norm_variant(product_doc.get("default_variant"))
+        if default_var == "standard" and len(variants) == 1:
+            return "standard"
+    return ""
+
+
+def _find_duplicate_active_alert(
+    db,
+    user_id,
+    product_id,
+    variant_key,
+    target_price,
+    product_doc=None,
+    exclude_alert_id=None,
+):
+    """Find an existing active alert for the same user, product, canonical variant, and target price."""
+    target_norm = _canonical_alert_variant(variant_key, product_doc)
+    target_val = round(float(target_price), 2)
+    candidates = db.price_alerts.find({
+        "user_id": user_id,
+        "product_id": str(product_id),
+        "status": "active",
+    })
+    for existing in candidates:
+        if exclude_alert_id and existing.get("alert_id") == exclude_alert_id:
+            continue
+        try:
+            existing_target = round(float(existing.get("target_price") or 0), 2)
+        except (TypeError, ValueError):
+            continue
+        if existing_target != target_val:
+            continue
+        existing_norm = _canonical_alert_variant(existing.get("variant_key"), product_doc)
+        if existing_norm == target_norm:
+            return existing
+    return None
 
 
 def _offer_total_price(offer):
@@ -348,21 +406,39 @@ def create_alert():
     name = g.user_claims.get("name") or g.user_claims.get("username") or "Shopper"
     now = datetime.now(timezone.utc)
 
-    alert_doc = {
-        "alert_id": uuid.uuid4().hex,
-        "user_id": uid,
-        "user_email": email,
-        "user_name": name,
-        "product_id": product_id,
-        "product_name": product["name"],
-        "target_price": target_price,
-        "status": "active",
-        "created_at": now,
-        "updated_at": now,
-    }
-    if variant_key:
-        alert_doc["variant_key"] = variant_key
-    db.price_alerts.insert_one(alert_doc)
+    with _ALERT_MUTATION_LOCK:
+        duplicate = _find_duplicate_active_alert(
+            db,
+            uid,
+            product_id,
+            variant_key,
+            target_price,
+            product_doc=product,
+        )
+        if duplicate:
+            offers = list(db.product_offers.find({"product_id": product_id}))
+            detail = _lowest_offer_detail(product, offers, variant_key=duplicate.get("variant_key"))
+            return jsonify({
+                "error": DUPLICATE_ALERT_MESSAGE,
+                "duplicate": True,
+                "alert": _serialize_alert(duplicate, product, offer_detail=detail),
+            }), 409
+
+        alert_doc = {
+            "alert_id": uuid.uuid4().hex,
+            "user_id": uid,
+            "user_email": email,
+            "user_name": name,
+            "product_id": product_id,
+            "product_name": product["name"],
+            "target_price": target_price,
+            "status": "active",
+            "created_at": now,
+            "updated_at": now,
+        }
+        if variant_key:
+            alert_doc["variant_key"] = variant_key
+        db.price_alerts.insert_one(alert_doc)
 
     # Check immediately in case current verified price already meets target
     check_price_alerts(db, product_id=product_id)
@@ -452,19 +528,48 @@ def update_alert(alert_id):
     mongo_update = {"$set": updates}
     if unsets:
         mongo_update["$unset"] = unsets
-    db.price_alerts.update_one({"alert_id": alert_id, "user_id": uid}, mongo_update)
 
     effective_product_id = updates.get("product_id", alert["product_id"])
     effective_status = updates.get("status", alert["status"])
+    effective_variant = (
+        None
+        if "variant_key" in unsets
+        else updates.get("variant_key", alert.get("variant_key"))
+    )
+    effective_target = updates.get("target_price", alert.get("target_price"))
+    effective_product = (
+        target_product
+        if target_product is not None
+        else (db.products.find_one({"_id": ObjectId(effective_product_id)}) if is_valid_object_id(effective_product_id) else None)
+    )
+
+    with _ALERT_MUTATION_LOCK:
+        if effective_status == "active":
+            duplicate = _find_duplicate_active_alert(
+                db,
+                uid,
+                effective_product_id,
+                effective_variant,
+                effective_target,
+                product_doc=effective_product,
+                exclude_alert_id=alert_id,
+            )
+            if duplicate:
+                offers = list(db.product_offers.find({"product_id": effective_product_id})) if effective_product else []
+                detail = _lowest_offer_detail(effective_product, offers, variant_key=duplicate.get("variant_key")) if effective_product else None
+                return jsonify({
+                    "error": DUPLICATE_ALERT_MESSAGE,
+                    "duplicate": True,
+                    "alert": _serialize_alert(duplicate, effective_product, offer_detail=detail),
+                }), 409
+
+        db.price_alerts.update_one({"alert_id": alert_id, "user_id": uid}, mongo_update)
+
     if effective_status == "active":
         check_price_alerts(db, product_id=effective_product_id)
 
     updated = db.price_alerts.find_one({"alert_id": alert_id, "user_id": uid})
-    p = (
-        target_product
-        if target_product is not None
-        else (db.products.find_one({"_id": ObjectId(updated["product_id"])}) if is_valid_object_id(updated["product_id"]) else None)
-    )
+    p = effective_product
     offers = list(db.product_offers.find({"product_id": updated["product_id"]})) if p else []
     detail = _lowest_offer_detail(p, offers, variant_key=updated.get("variant_key")) if p else None
     return jsonify({"message": "Price alert updated.", "alert": _serialize_alert(updated, p, offer_detail=detail)}), 200

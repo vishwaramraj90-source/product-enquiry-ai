@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useAuth } from "../auth/AuthContext";
 import EnquiryModal from "../components/EnquiryModal";
@@ -33,7 +33,10 @@ export default function ProductDetailPage() {
 
   const [wishlisted, setWishlisted] = useState(false);
   const [targetPrice, setTargetPrice] = useState("");
+  const [alertSubmitting, setAlertSubmitting] = useState(false);
   const [actionMsg, setActionMsg] = useState("");
+  const [actionType, setActionType] = useState("success");
+  const alertLockRef = useRef(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -103,13 +106,16 @@ export default function ProductDetailPage() {
       if (wishlisted) {
         await api.delete(`/wishlist/${id}`);
         setWishlisted(false);
+        setActionType("success");
         setActionMsg("Removed from wishlist.");
       } else {
         await api.post("/wishlist", { product_id: id });
         setWishlisted(true);
+        setActionType("success");
         setActionMsg("Saved to your wishlist.");
       }
     } catch (err) {
+      setActionType("error");
       setActionMsg(errorMessage(err, "Could not update wishlist."));
     }
   }
@@ -120,6 +126,9 @@ export default function ProductDetailPage() {
       navigate("/login", { state: { from: `/products/${id}#price-alert` } });
       return;
     }
+    if (alertLockRef.current || alertSubmitting) return;
+    alertLockRef.current = true;
+    setAlertSubmitting(true);
     try {
       const payload = {
         product_id: id,
@@ -127,13 +136,25 @@ export default function ProductDetailPage() {
       };
       if (selectedVariant) payload.variant_key = selectedVariant;
       const { data } = await api.post("/alerts", payload);
+      setActionType("success");
       setActionMsg(
         data.alert?.status === "triggered"
           ? "Alert created and immediately matched current lowest price!"
           : `Price alert set for ${formatPrice(targetPrice)}${selectedVariant ? ` (${selectedVariant})` : ""}.`
       );
     } catch (err) {
-      setActionMsg(errorMessage(err, "Could not create price alert."));
+      setActionType("error");
+      if (err.response?.status === 409) {
+        setActionMsg(
+          err.response?.data?.error ||
+            "An active price alert already exists for this product, variant, and target price."
+        );
+      } else {
+        setActionMsg(errorMessage(err, "Could not create price alert."));
+      }
+    } finally {
+      alertLockRef.current = false;
+      setAlertSubmitting(false);
     }
   }
 
@@ -308,21 +329,28 @@ export default function ProductDetailPage() {
                     <input
                       type="number"
                       min="1"
-                      step="1"
+                      step="0.01"
                       required
+                      disabled={alertSubmitting}
                       value={targetPrice}
                       onChange={(e) => setTargetPrice(e.target.value)}
                       className="input flex-1 bg-white"
                       aria-label="Target price in INR"
                     />
-                    <button type="submit" className="btn-primary">
-                      Notify Me
+                    <button type="submit" disabled={alertSubmitting} className="btn-primary">
+                      {alertSubmitting ? "Saving..." : "Notify Me"}
                     </button>
                   </div>
                 </form>
 
                 {actionMsg && (
-                  <p className="rounded-lg bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800">
+                  <p
+                    className={`rounded-lg px-3 py-2 text-xs font-semibold ${
+                      actionType === "error"
+                        ? "bg-amber-50 text-amber-900 ring-1 ring-amber-200"
+                        : "bg-emerald-50 text-emerald-800"
+                    }`}
+                  >
                     {actionMsg}
                   </p>
                 )}

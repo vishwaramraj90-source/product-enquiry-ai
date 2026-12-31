@@ -1,14 +1,22 @@
 import re
 from datetime import datetime, timezone
 
+from bson import ObjectId
 from flask import Blueprint, current_app, g, jsonify, request
+from pymongo.errors import DuplicateKeyError
 
 from .auth import admin_required
-from .config import validate_email_config
+from .config import DEFAULT_GEMINI_MODEL, validate_email_config
 from .db import get_db
-from .platforms import ensure_default_merchants, get_platform_statuses, sync_offers_for_product
+from .platforms import (
+    clear_adapter_caches,
+    ensure_default_merchants,
+    get_platform_statuses,
+    sync_offers_for_product,
+)
 from .security import log_admin_activity
 from .uploads import is_cloudinary_configured
+from .validation import get_allowed_categories, is_valid_object_id
 
 bp = Blueprint("admin_extra", __name__)
 
@@ -39,10 +47,19 @@ def admin_analytics():
 
     # Recent price history changes
     recent_prices = list(db.price_history.find({}).sort("recorded_at", -1).limit(10))
-    product_names = {
-        str(p["_id"]): p["name"]
-        for p in db.products.find({}, {"name": 1})
-    }
+    recent_oids = [
+        ObjectId(r["product_id"])
+        for r in recent_prices
+        if is_valid_object_id(r.get("product_id"))
+    ]
+    product_names = (
+        {
+            str(p["_id"]): p["name"]
+            for p in db.products.find({"_id": {"$in": recent_oids}}, {"name": 1})
+        }
+        if recent_oids
+        else {}
+    )
 
     recent_notifications = list(
         db.notifications.find({"recipient": "admin"}).sort("created_at", -1).limit(6)
@@ -191,24 +208,61 @@ def admin_toggle_platform(slug):
         return jsonify({"error": "Platform not found."}), 404
 
     data = request.get_json(silent=True) or {}
-    if "is_enabled" not in data:
-        return jsonify({"error": "is_enabled is required."}), 400
+    updates = {}
+    summary_parts = []
 
-    is_enabled = bool(data["is_enabled"])
+    if "is_enabled" in data:
+        is_enabled = bool(data["is_enabled"])
+        updates["is_enabled"] = is_enabled
+        summary_parts.append(f"is_enabled={is_enabled}")
+
+    if "categories" in data:
+        raw_categories = data["categories"]
+        if not isinstance(raw_categories, list):
+            return jsonify({"error": "categories must be a list of category names."}), 400
+        allowed_lookup = {c.casefold(): c for c in get_allowed_categories(db)}
+        cleaned_categories = []
+        invalid = []
+        seen = set()
+        for raw_cat in raw_categories:
+            name = " ".join(str(raw_cat or "").strip().split())
+            if not name:
+                continue
+            canonical = allowed_lookup.get(name.casefold())
+            if not canonical:
+                invalid.append(name)
+            elif canonical.casefold() not in seen:
+                cleaned_categories.append(canonical)
+                seen.add(canonical.casefold())
+        if invalid:
+            return jsonify({"error": f"Invalid platform categories: {', '.join(invalid)}."}), 400
+        updates["categories"] = cleaned_categories
+        updates["categories_customized"] = True
+        summary_parts.append(f"categories={len(cleaned_categories)}")
+
+    if not updates:
+        return jsonify({"error": "Provide is_enabled and/or categories to update."}), 400
+
+    updates["updated_at"] = datetime.now(timezone.utc)
     db.merchants.update_one(
         {"slug": slug.lower()},
-        {"$set": {"is_enabled": is_enabled, "updated_at": datetime.now(timezone.utc)}},
+        {"$set": updates},
     )
+    clear_adapter_caches(slug.lower())
     log_admin_activity(
         db,
         actor=g.admin_claims.get("username"),
-        action="toggle_platform",
+        action="update_platform",
         target_type="merchant",
         target_id=slug,
-        details=f"is_enabled={is_enabled}",
+        details=", ".join(summary_parts),
     )
+    if "is_enabled" in updates and "categories" not in updates:
+        msg = f"{merchant['name']} {'enabled' if updates['is_enabled'] else 'disabled'}."
+    else:
+        msg = f"{merchant['name']} settings updated."
     return jsonify({
-        "message": f"{merchant['name']} {'enabled' if is_enabled else 'disabled'}.",
+        "message": msg,
         "platforms": get_platform_statuses(db, current_app.config),
     }), 200
 
@@ -218,26 +272,46 @@ def admin_toggle_platform(slug):
 def admin_sync_platform(slug):
     db = get_db()
     ensure_default_merchants(db)
-    merchant = db.merchants.find_one({"slug": slug.lower()})
+    merchant_slug = slug.lower()
+    merchant = db.merchants.find_one({"slug": merchant_slug})
     if not merchant:
         return jsonify({"error": "Platform not found."}), 404
 
+    clear_adapter_caches(merchant_slug)
     products = list(db.products.find({}))
+    synced_count = 0
+    live_count = 0
+    demo_count = 0
     for doc in products:
-        sync_offers_for_product(db, doc, current_app.config, only_missing=False)
+        offers = sync_offers_for_product(
+            db,
+            doc,
+            current_app.config,
+            only_missing=False,
+            platform_slug=merchant_slug,
+        )
+        synced_count += len(offers)
+        for offer in offers:
+            if offer.get("is_demo", False):
+                demo_count += 1
+            else:
+                live_count += 1
 
     now = datetime.now(timezone.utc)
-    db.merchants.update_one({"slug": slug.lower()}, {"$set": {"last_synced_at": now}})
+    db.merchants.update_one({"slug": merchant_slug}, {"$set": {"last_synced_at": now}})
     log_admin_activity(
         db,
         actor=g.admin_claims.get("username"),
         action="sync_platform",
         target_type="merchant",
-        target_id=slug,
-        details=f"Synced offers across {len(products)} products",
+        target_id=merchant_slug,
+        details=f"Synced {synced_count} offers ({live_count} live/verified, {demo_count} demo)",
     )
     return jsonify({
         "message": f"Synchronized offers for {merchant['name']}.",
+        "synced_count": synced_count,
+        "live_count": live_count,
+        "demo_count": demo_count,
         "platforms": get_platform_statuses(db, current_app.config),
     }), 200
 
@@ -249,15 +323,24 @@ def admin_list_categories():
     base = list(current_app.config["PRODUCT_CATEGORIES"])
     custom = [c["name"] for c in db.categories.find({}, {"name": 1})]
     names = []
+    seen = set()
     for n in base + custom:
-        if n not in names:
-            names.append(n)
+        key = str(n or "").strip()
+        if key and key.casefold() not in seen:
+            names.append(key)
+            seen.add(key.casefold())
+    product_counts = {
+        row["_id"]: row["count"]
+        for row in db.products.aggregate([
+            {"$group": {"_id": "$category", "count": {"$sum": 1}}}
+        ])
+    }
     return jsonify({
         "categories": [
             {
                 "name": name,
                 "slug": re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-"),
-                "product_count": db.products.count_documents({"category": name}),
+                "product_count": product_counts.get(name, 0),
                 "is_default": name in base,
             }
             for name in names
@@ -269,19 +352,48 @@ def admin_list_categories():
 @admin_required
 def admin_add_category():
     data = request.get_json(silent=True) or {}
-    name = str(data.get("name", "")).strip()
+    name = " ".join(str(data.get("name", "")).strip().split())
     if len(name) < 2 or len(name) > 40:
         return jsonify({"error": "Category name must be 2–40 characters."}), 400
     slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+    if not slug:
+        return jsonify({"error": "Category name must contain letters or numbers."}), 400
     db = get_db()
-    if name in current_app.config["PRODUCT_CATEGORIES"] or db.categories.find_one({"slug": slug}):
+    default_slugs = {
+        re.sub(r"[^a-z0-9]+", "-", c.lower()).strip("-")
+        for c in current_app.config["PRODUCT_CATEGORIES"]
+    }
+    if slug in default_slugs or db.categories.find_one({"slug": slug}):
         return jsonify({"error": "Category already exists."}), 409
-    db.categories.insert_one({
-        "name": name,
-        "slug": slug,
-        "created_at": datetime.now(timezone.utc),
-    })
-    return jsonify({"message": "Category added.", "category": {"name": name, "slug": slug}}), 201
+    try:
+        db.categories.insert_one({
+            "name": name,
+            "slug": slug,
+            "created_at": datetime.now(timezone.utc),
+        })
+    except DuplicateKeyError:
+        return jsonify({"error": "Category already exists."}), 409
+
+    # Optionally attach the new category to selected platforms right away.
+    attached_platforms = []
+    raw_platforms = data.get("platforms")
+    if isinstance(raw_platforms, list) and raw_platforms:
+        ensure_default_merchants(db)
+        slugs = [str(p or "").strip().lower() for p in raw_platforms if str(p or "").strip()]
+        if slugs:
+            matched = list(db.merchants.find({"slug": {"$in": slugs}}, {"slug": 1}))
+            matched_slugs = [m["slug"] for m in matched]
+            if matched_slugs:
+                db.merchants.update_many(
+                    {"slug": {"$in": matched_slugs}},
+                    {"$addToSet": {"categories": name}, "$set": {"updated_at": datetime.now(timezone.utc)}},
+                )
+                attached_platforms = matched_slugs
+
+    return jsonify({
+        "message": "Category added.",
+        "category": {"name": name, "slug": slug, "platforms": attached_platforms},
+    }), 201
 
 
 @bp.route("/api/admin/integrations", methods=["GET"])
@@ -315,7 +427,11 @@ def admin_integrations_status():
             {
                 "name": "Gemini AI Assistant",
                 "status": "connected" if gemini_ok else "fallback",
-                "details": f"Model: {cfg.get('GEMINI_MODEL')}" if gemini_ok else "GEMINI_API_KEY missing (deterministic fallback active)",
+                "details": (
+                    f"Model: {str(cfg.get('GEMINI_MODEL') or '').strip() or DEFAULT_GEMINI_MODEL}"
+                    if gemini_ok
+                    else "GEMINI_API_KEY missing (deterministic fallback active)"
+                ),
             },
             {
                 "name": "Email Delivery (Resend / SMTP)",

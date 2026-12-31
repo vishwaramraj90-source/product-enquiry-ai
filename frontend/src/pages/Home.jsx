@@ -88,6 +88,14 @@ export default function Home() {
     [products]
   );
 
+  const categoryCounts = useMemo(() => {
+    const counts = {};
+    for (const p of products) {
+      if (p.category) counts[p.category] = (counts[p.category] || 0) + 1;
+    }
+    return counts;
+  }, [products]);
+
   const filteredProducts = useMemo(() => {
     const q = search.trim().toLowerCase();
     return products.filter((product) => {
@@ -137,18 +145,19 @@ export default function Home() {
       <Navbar />
 
       {/* HERO SECTION */}
-      <section className="relative isolate overflow-hidden bg-gradient-to-br from-[#170f3b] via-[#2b145e] to-[#4c1d95] px-5 py-14 text-white md:py-20">
-        <div className="pointer-events-none absolute -left-24 top-10 h-72 w-72 rounded-full bg-violet-500/25 blur-3xl" />
-        <div className="pointer-events-none absolute -right-20 bottom-0 h-80 w-80 rounded-full bg-indigo-400/20 blur-3xl" />
+      <section className="relative isolate overflow-hidden bg-gradient-to-br from-[#130b33] via-[#2b145e] to-[#5b21b6] px-5 py-14 text-white md:py-20">
+        <div className="pointer-events-none absolute -left-24 top-10 h-80 w-80 rounded-full bg-violet-500/25 blur-3xl" />
+        <div className="pointer-events-none absolute -right-20 bottom-0 h-96 w-96 rounded-full bg-indigo-400/20 blur-3xl" />
+        <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_70%_20%,rgba(255,255,255,0.08),transparent_45%)]" />
 
-        <div className="relative mx-auto grid max-w-7xl items-center gap-10 lg:grid-cols-2">
-          <div className="text-center lg:text-left">
-            <span className="inline-flex items-center gap-2 rounded-full border border-violet-300/30 bg-white/10 px-4 py-1.5 text-xs font-semibold uppercase tracking-[0.2em] text-violet-100">
+        <div className="relative mx-auto grid max-w-7xl items-center gap-12 lg:grid-cols-2">
+          <div className="animate-fade-in-up text-center lg:text-left">
+            <span className="inline-flex items-center gap-2 rounded-full border border-violet-300/30 bg-white/10 px-4 py-1.5 text-xs font-semibold uppercase tracking-[0.2em] text-violet-100 backdrop-blur">
               <span className="h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_10px_#4ade80]" />
               PricePilot AI · Smart Price Comparison
             </span>
 
-            <h1 className="mt-6 text-4xl font-extrabold leading-tight tracking-tight sm:text-5xl lg:text-6xl">
+            <h1 className="mt-6 text-4xl font-extrabold leading-[1.1] tracking-tight sm:text-5xl lg:text-6xl">
               Find the Best Price
               <span className="mt-1 block bg-gradient-to-r from-violet-200 via-white to-indigo-200 bg-clip-text text-transparent">
                 Before You Buy
@@ -156,7 +165,7 @@ export default function Home() {
             </h1>
 
             <p className="mx-auto mt-5 max-w-xl text-base leading-7 text-violet-100/90 lg:mx-0">
-              Compare verified prices across Amazon, Flipkart, Meesho &amp; Myntra, inspect historical price snapshots, set target price alerts, and ask our AI Shopping Assistant.
+              Compare prices across Amazon, Flipkart, Meesho &amp; Myntra, track real price history, set instant drop alerts, and get grounded AI buying advice.
             </p>
 
             {/* Quick Hero Smart Search */}
@@ -165,7 +174,7 @@ export default function Home() {
                 e.preventDefault();
                 navigate(search.trim() ? `/search?q=${encodeURIComponent(search.trim())}` : "/compare");
               }}
-              className="mx-auto mt-7 flex max-w-xl flex-col gap-2 sm:flex-row lg:mx-0"
+              className="mx-auto mt-7 flex max-w-xl flex-col gap-2 rounded-2xl border border-white/20 bg-white/10 p-1.5 shadow-2xl backdrop-blur sm:flex-row lg:mx-0"
             >
               <input
                 type="search"
@@ -173,24 +182,24 @@ export default function Home() {
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Search products (e.g. Wireless Headphones), brands..."
                 aria-label="Smart product search"
-                className="flex-1 rounded-xl border border-white/20 bg-white/95 px-4 py-3 text-sm text-slate-900 shadow-lg focus:outline-none focus:ring-2 focus:ring-violet-300"
+                className="flex-1 rounded-xl bg-white px-4 py-3 text-sm text-slate-900 shadow-sm focus:outline-none focus:ring-2 focus:ring-violet-300"
               />
               <button
                 type="submit"
-                className="rounded-xl bg-white px-6 py-3 text-sm font-bold text-brand shadow-lg transition hover:bg-violet-50"
+                className="rounded-xl bg-gradient-to-r from-violet-500 to-indigo-500 px-6 py-3 text-sm font-bold text-white shadow-lg transition hover:from-violet-400 hover:to-indigo-400 sm:bg-white sm:bg-none sm:text-brand sm:hover:bg-violet-50"
               >
                 Compare Prices
               </button>
             </form>
 
-            <div className="mt-3 flex flex-wrap items-center justify-center gap-2 text-xs lg:justify-start">
+            <div className="mt-3.5 flex flex-wrap items-center justify-center gap-2 text-xs lg:justify-start">
               <span className="text-violet-200/90">Try searching:</span>
               {["Bluetooth Headphones", "Gaming Mouse", "Denim Jacket"].map((sample) => (
                 <button
                   key={sample}
                   type="button"
                   onClick={() => setSearch(sample)}
-                  className="rounded-full border border-white/20 bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-white/20"
+                  className="rounded-full border border-white/20 bg-white/10 px-3 py-1 text-[11px] font-semibold text-white transition hover:bg-white/20"
                 >
                   {sample}
                 </button>
@@ -206,31 +215,47 @@ export default function Home() {
               )}
             </div>
 
-            <div className="mt-6 flex flex-wrap justify-center gap-3 lg:justify-start">
+            <div className="mt-7 flex flex-wrap justify-center gap-3 lg:justify-start">
               <button
                 type="button"
                 onClick={() => setChatbotOpen(true)}
-                className="rounded-xl border border-white/25 bg-white/10 px-5 py-2.5 text-sm font-semibold text-white backdrop-blur transition hover:bg-white/20"
+                className="rounded-xl bg-white/15 px-5 py-2.5 text-sm font-semibold text-white ring-1 ring-white/25 backdrop-blur transition hover:bg-white/25"
               >
                 Chat with PricePilot AI
               </button>
               <Link
                 to="/assistant"
-                className="rounded-xl border border-white/25 bg-white/10 px-5 py-2.5 text-sm font-semibold text-white backdrop-blur transition hover:bg-white/20"
+                className="rounded-xl border border-white/25 bg-transparent px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-white/10"
               >
                 Open AI Assistant →
               </Link>
             </div>
+
+            {/* Trust Stats Row */}
+            <div className="mt-8 grid max-w-lg grid-cols-3 gap-4 border-t border-white/15 pt-6 text-center mx-auto lg:mx-0 lg:text-left">
+              <div>
+                <p className="text-2xl font-extrabold text-white">4</p>
+                <p className="text-xs text-violet-200/80">Top Marketplaces</p>
+              </div>
+              <div>
+                <p className="text-2xl font-extrabold text-white">{products.length || "—"}</p>
+                <p className="text-xs text-violet-200/80">Tracked Products</p>
+              </div>
+              <div>
+                <p className="text-2xl font-extrabold text-emerald-300">24/7</p>
+                <p className="text-xs text-violet-200/80">Price Alert Checks</p>
+              </div>
+            </div>
           </div>
 
           <div className="relative mx-auto flex w-full max-w-md items-center justify-center">
-            <div className="absolute h-72 w-72 rounded-full bg-violet-400/20 blur-3xl" />
+            <div className="absolute h-72 w-72 rounded-full bg-violet-400/25 blur-3xl" />
             <img
               src={robot}
               alt="PricePilot AI shopping assistant"
-              className="relative z-10 mx-auto max-h-[380px] w-full rounded-3xl object-contain drop-shadow-[0_20px_50px_rgba(124,58,237,0.4)]"
+              className="relative z-10 mx-auto max-h-[390px] w-full animate-float-slow rounded-3xl border border-white/15 object-contain shadow-2xl drop-shadow-[0_20px_50px_rgba(124,58,237,0.45)]"
             />
-            <div className="absolute bottom-4 left-1/2 z-20 -translate-x-1/2 whitespace-nowrap rounded-full border border-white/20 bg-slate-900/75 px-5 py-2 text-xs font-semibold text-white shadow-xl backdrop-blur">
+            <div className="absolute bottom-4 left-1/2 z-20 -translate-x-1/2 whitespace-nowrap rounded-full border border-white/20 bg-slate-900/80 px-5 py-2 text-xs font-semibold text-white shadow-xl backdrop-blur">
               Find the Best Price. Shop Smarter with AI.
             </div>
           </div>
@@ -240,13 +265,48 @@ export default function Home() {
       {/* MARKETPLACE SHORTCUTS */}
       <PlatformShowcase searchQuery={search} />
 
+      {/* BROWSE BY CATEGORY STRIP */}
+      {categories.length > 2 && (
+        <section className="mx-auto max-w-7xl px-5 pt-10">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <p className="section-eyebrow">Quick Browse</p>
+              <h2 className="mt-0.5 text-xl font-bold text-slate-900">Shop by Category</h2>
+            </div>
+            <Link to="/categories" className="text-xs font-bold text-brand hover:underline">
+              Explore all categories →
+            </Link>
+          </div>
+          <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
+            {categories.filter((c) => c !== "All").slice(0, 6).map((cat) => (
+              <button
+                key={cat}
+                type="button"
+                onClick={() => {
+                  setCategory(cat);
+                  document.getElementById("products")?.scrollIntoView({ behavior: "smooth" });
+                }}
+                className={`rounded-2xl border px-4 py-3 text-left transition ${
+                  category === cat
+                    ? "border-brand bg-violet-50 shadow-sm ring-1 ring-brand/30"
+                    : "border-slate-200 bg-white hover:border-brand/40 hover:bg-violet-50/40"
+                }`}
+              >
+                <p className="truncate text-sm font-bold text-slate-900">{cat}</p>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  {categoryCounts[cat] || 0} item{categoryCounts[cat] === 1 ? "" : "s"}
+                </p>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
       {/* CATALOGUE & FILTERED PRODUCTS */}
       <main id="products" className="mx-auto max-w-7xl px-5 py-12">
         <div className="mb-6 flex flex-col justify-between gap-4 md:flex-row md:items-end">
           <div>
-            <p className="text-xs font-bold uppercase tracking-wider text-brand">
-              Verified Catalogue &amp; Cross-Store Offers
-            </p>
+            <p className="section-eyebrow">Verified Catalogue &amp; Cross-Store Offers</p>
             <h2 className="mt-1 text-3xl font-bold text-slate-900">
               Explore &amp; Compare Products
             </h2>
@@ -337,10 +397,10 @@ export default function Home() {
         {(trendingDeals.length > 0 || bestDeals.length > 0) && (
           <section className="mt-16 grid gap-8 lg:grid-cols-2">
             {trendingDeals.length > 0 && (
-              <div className="card">
+              <div className="card border border-violet-100">
                 <div className="mb-4 flex items-center justify-between">
                   <div>
-                    <p className="text-xs font-bold uppercase tracking-wider text-brand">Hot Right Now</p>
+                    <p className="section-eyebrow">Hot Right Now</p>
                     <h2 className="text-xl font-bold text-slate-900">Trending Deals</h2>
                   </div>
                   <Link to="/trending" className="text-xs font-semibold text-brand hover:underline">
@@ -352,14 +412,15 @@ export default function Home() {
                     <Link
                       key={d.id}
                       to={`/products/${d.id}`}
-                      className="flex items-center justify-between gap-3 rounded-xl border border-slate-100 p-3 transition hover:border-brand/30 hover:bg-violet-50/40"
+                      className="flex items-center justify-between gap-3 rounded-xl border border-slate-100 bg-slate-50/60 p-3 transition hover:border-brand/30 hover:bg-violet-50/50"
                     >
                       <div className="min-w-0 space-y-1">
                         <p className="truncate text-sm font-bold text-slate-900">{d.name}</p>
                         {d.best_merchant ? (
-                          <div className="flex items-center gap-1.5 text-xs text-slate-500">
+                          <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
                             <PlatformLogo slug={d.best_merchant_slug} name={d.best_merchant} size="xs" showName={false} />
                             <span>Best on {d.best_merchant}</span>
+                            {d.best_deal_is_demo && <span className="badge-demo">Demo Estimate</span>}
                           </div>
                         ) : (
                           <p className="text-xs text-slate-500">{d.category}</p>
@@ -375,10 +436,10 @@ export default function Home() {
             )}
 
             {bestDeals.length > 0 && (
-              <div className="card">
+              <div className="card border border-emerald-100">
                 <div className="mb-4 flex items-center justify-between">
                   <div>
-                    <p className="text-xs font-bold uppercase tracking-wider text-emerald-700">Verified Savings</p>
+                    <p className="text-xs font-bold uppercase tracking-[0.14em] text-emerald-700">Verified Savings</p>
                     <h2 className="text-xl font-bold text-slate-900">Today&apos;s Best Prices</h2>
                   </div>
                   <Link to="/deals" className="text-xs font-semibold text-brand hover:underline">
@@ -390,11 +451,11 @@ export default function Home() {
                     <Link
                       key={d.id}
                       to={`/products/${d.id}`}
-                      className="flex items-center justify-between gap-3 rounded-xl border border-slate-100 p-3 transition hover:border-brand/30 hover:bg-violet-50/40"
+                      className="flex items-center justify-between gap-3 rounded-xl border border-slate-100 bg-slate-50/60 p-3 transition hover:border-emerald-300 hover:bg-emerald-50/50"
                     >
                       <div className="min-w-0 space-y-1">
                         <p className="truncate text-sm font-bold text-slate-900">{d.name}</p>
-                        <div className="flex items-center gap-1.5 text-xs text-emerald-700">
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs text-emerald-700">
                           {d.best_merchant && (
                             <PlatformLogo slug={d.best_merchant_slug} name={d.best_merchant} size="xs" showName={false} />
                           )}
@@ -403,6 +464,7 @@ export default function Home() {
                               ? `Save up to ${formatPrice(d.verified_savings)}`
                               : d.best_merchant || d.category}
                           </span>
+                          {d.best_deal_is_demo && <span className="badge-demo">Demo Estimate</span>}
                         </div>
                       </div>
                       <span className="shrink-0 font-extrabold text-slate-900">
@@ -418,25 +480,25 @@ export default function Home() {
 
         {/* PRICE TRACKING & TRUST HIGHLIGHTS */}
         <section className="mt-16 grid gap-6 sm:grid-cols-3">
-          <div className="card">
+          <div className="card-interactive">
             <span className="badge-brand">Cross-Store Matching</span>
             <h3 className="mt-3 text-lg font-bold text-slate-900">Verified Variant Matching</h3>
-            <p className="mt-1 text-sm text-slate-600">
+            <p className="mt-1.5 text-sm leading-6 text-slate-600">
               We match model numbers, brands, and variants across Amazon, Flipkart, Meesho, and Myntra—never conflating different variants.
             </p>
           </div>
-          <div className="card">
+          <div className="card-interactive">
             <span className="badge-brand">Price Alerts</span>
             <h3 className="mt-3 text-lg font-bold text-slate-900">Target Price Monitoring</h3>
-            <p className="mt-1 text-sm text-slate-600">
-              Set your target price and receive instant in-app and email alerts the moment a verified offer drops to your budget.
+            <p className="mt-1.5 text-sm leading-6 text-slate-600">
+              Set your target price per product or variant and receive instant in-app and email alerts the moment an offer hits your budget.
             </p>
           </div>
-          <div className="card">
+          <div className="card-interactive">
             <span className="badge-brand">Gemini AI</span>
             <h3 className="mt-3 text-lg font-bold text-slate-900">AI Shopping Assistant</h3>
-            <p className="mt-1 text-sm text-slate-600">
-              Ask natural-language questions, analyze review highlights, and compare specs using real catalog records.
+            <p className="mt-1.5 text-sm leading-6 text-slate-600">
+              Ask natural-language questions, analyze review highlights, and compare specs using real catalog records with clear demo/live labels.
             </p>
           </div>
         </section>
@@ -444,7 +506,7 @@ export default function Home() {
 
       {/* FLOATING COMPARE TRAY */}
       {compareIds.length > 0 && (
-        <div className="fixed bottom-5 left-5 z-40 flex items-center gap-3 rounded-2xl border border-violet-200 bg-white px-4 py-3 shadow-2xl">
+        <div className="fixed bottom-5 left-5 z-40 flex items-center gap-3 rounded-2xl border border-violet-200 bg-white/95 px-4 py-3 shadow-2xl backdrop-blur">
           <span className="text-xs font-bold text-slate-800">
             {compareIds.length} selected for comparison
           </span>

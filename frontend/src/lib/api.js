@@ -97,7 +97,9 @@ api.interceptors.response.use(
       } else if (
         isUserScopedUrl(url) &&
         !url.includes("/auth/login") &&
-        !url.includes("/auth/register")
+        !url.includes("/auth/register") &&
+        !url.includes("/auth/forgot-password") &&
+        !url.includes("/auth/reset-password")
       ) {
         localStorage.removeItem(USER_TOKEN_KEY);
         window.dispatchEvent(new Event(USER_SESSION_EXPIRED_EVENT));

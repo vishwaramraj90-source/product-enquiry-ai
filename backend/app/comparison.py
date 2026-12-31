@@ -1,3 +1,5 @@
+from collections import defaultdict
+import math
 import re
 from datetime import datetime, timezone
 
@@ -7,30 +9,45 @@ from flask import Blueprint, current_app, g, jsonify, request
 from .auth import admin_required
 from .db import get_db
 from .platforms import ensure_default_merchants, get_platform_statuses, sync_offers_for_product
+from .platforms.base import offer_source_label
 from .security import log_admin_activity
 from .uploads import resolve_image_url
-from .validation import is_valid_object_id
-from .wishlist_alerts import check_price_alerts
+from .validation import ValidationError, clean_image_url, is_valid_object_id
 
 bp = Blueprint("comparison", __name__)
 
 
+def _safe_price_and_delivery(doc):
+    price = round(float(doc.get("price") or 0.0), 2)
+    delivery = round(max(0.0, float(doc.get("delivery_charge", 0.0) or 0.0)), 2)
+    return price, delivery, round(price + delivery, 2)
+
+
 def _serialize_offer(doc):
-    return {
+    price, delivery, total_price = _safe_price_and_delivery(doc)
+    is_demo = bool(doc.get("is_demo", False))
+    source = str(doc.get("source") or ("demo_adapter" if is_demo else "admin"))
+    serialized = {
         "id": str(doc.get("_id", "")),
         "product_id": doc.get("product_id", ""),
         "merchant_slug": doc["merchant_slug"],
         "merchant_name": doc["merchant_name"],
-        "price": float(doc["price"]),
-        "delivery_charge": float(doc.get("delivery_charge", 0.0)),
-        "total_price": float(doc.get("total_price", doc["price"])),
+        "price": price,
+        "delivery_charge": delivery,
+        "total_price": total_price,
         "availability": doc.get("availability", "In stock"),
         "product_url": doc.get("product_url", ""),
-        "variant_key": doc.get("variant_key", "Standard"),
-        "is_demo": bool(doc.get("is_demo", False)),
-        "source": doc.get("source", "admin"),
+        "variant_key": str(doc.get("variant_key") or "Standard").strip() or "Standard",
+        "is_demo": is_demo,
+        "source": source,
+        "source_label": doc.get("source_label") or offer_source_label(source, is_demo),
         "last_updated": doc["last_updated"].isoformat() if doc.get("last_updated") else None,
     }
+    if doc.get("fallback_reason"):
+        serialized["fallback_reason"] = doc["fallback_reason"]
+    if doc.get("delivery_estimated") is not None:
+        serialized["delivery_estimated"] = bool(doc["delivery_estimated"])
+    return serialized
 
 
 def _normalize_match_token(value):
@@ -38,27 +55,33 @@ def _normalize_match_token(value):
 
 
 def match_product_offers(product_doc, offers, variant_key=None):
-    """Filter and match offers accurately, never conflating different variants."""
+    """Filter and match offers accurately by variant, sorting by lowest total_price (price + delivery)."""
     requested_variant = _normalize_match_token(variant_key) if variant_key else None
     matched = []
     for offer in offers:
         offer_variant = _normalize_match_token(offer.get("variant_key") or "Standard")
-        if requested_variant and offer_variant and offer_variant != requested_variant:
+        if requested_variant and offer_variant != requested_variant:
             continue
         matched.append(offer)
 
-    # Sort available offers by lowest total_price first, out-of-stock last
-    matched.sort(
-        key=lambda o: (
+    # Sort available offers by lowest computed total_price (price + delivery_charge) first, out-of-stock last
+    def _sort_key(o):
+        _, _, total = _safe_price_and_delivery(o)
+        return (
             0 if str(o.get("availability", "")).lower() == "in stock" else 1,
-            float(o.get("total_price", o.get("price", 0))),
+            total,
         )
-    )
+
+    matched.sort(key=_sort_key)
     return matched
 
 
 def summarize_offers(product_doc, offers, variant_key=None):
-    """Compute best verified deal and legitimate savings without fabricating discounts."""
+    """Compute best verified deal and legitimate savings using accurate variants and total prices."""
+    available_variants = sorted({
+        str(o.get("variant_key") or "Standard").strip() or "Standard"
+        for o in offers
+    })
     matched = match_product_offers(product_doc, offers, variant_key=variant_key)
     serialized = [_serialize_offer(o) for o in matched]
     in_stock = [o for o in serialized if o["availability"].lower() == "in stock"]
@@ -73,13 +96,27 @@ def summarize_offers(product_doc, offers, variant_key=None):
         if best and mrp and float(mrp) > best["total_price"]:
             savings = round(float(mrp) - best["total_price"], 2)
 
+    demo_count = sum(1 for o in serialized if o["is_demo"])
+    if not serialized:
+        data_status = "unavailable"
+    elif demo_count == len(serialized):
+        data_status = "demo_estimate"
+    elif demo_count > 0:
+        data_status = "mixed"
+    else:
+        data_status = "verified"
+
     return {
         "offers": serialized,
         "best_verified_deal": best,
         "lowest_total_price": best["total_price"] if best else float(product_doc.get("price") or 0),
         "verified_savings": savings,
         "offer_count": len(serialized),
-        "contains_demo_offers": any(o["is_demo"] for o in serialized),
+        "active_variant": variant_key or (available_variants[0] if len(available_variants) == 1 else None),
+        "available_variants": available_variants,
+        "contains_demo_offers": demo_count > 0,
+        "data_status": data_status,
+        "best_deal_label": best["source_label"] if best else None,
     }
 
 
@@ -98,13 +135,38 @@ def record_price_snapshot(db, product_id, price, merchant_slug="catalog", mercha
     return doc
 
 
+def fetch_offers_by_product_ids(db, product_ids):
+    """Batch-fetch merchant offers for multiple product IDs in a single query."""
+    unique_ids = list(dict.fromkeys(str(pid) for pid in product_ids if pid))
+    grouped = defaultdict(list)
+    if not unique_ids:
+        return grouped
+    for offer in db.product_offers.find({"product_id": {"$in": unique_ids}}):
+        grouped[offer["product_id"]].append(offer)
+    return grouped
+
+
+def batch_get_product_offers_with_sync(db, product_docs, config):
+    """Batch-fetch offers for products, lazily syncing only products with zero offers."""
+    if not product_docs:
+        return {}
+    ids = [str(doc["_id"]) for doc in product_docs]
+    grouped = fetch_offers_by_product_ids(db, ids)
+    missing_docs = [doc for doc in product_docs if not grouped.get(str(doc["_id"]))]
+    if missing_docs:
+        missing_ids = []
+        for doc in missing_docs:
+            sync_offers_for_product(db, doc, config, only_missing=True)
+            missing_ids.append(str(doc["_id"]))
+        refreshed = fetch_offers_by_product_ids(db, missing_ids)
+        for pid, offers in refreshed.items():
+            grouped[pid] = offers
+    return grouped
+
+
 def get_product_offers_with_sync(db, product_doc, config):
     pid = str(product_doc["_id"])
-    offers = list(db.product_offers.find({"product_id": pid}))
-    if not offers:
-        offers = sync_offers_for_product(db, product_doc, config, only_missing=True)
-        offers = list(db.product_offers.find({"product_id": pid}))
-    return offers
+    return batch_get_product_offers_with_sync(db, [product_doc], config).get(pid, [])
 
 
 def get_price_history_summary(db, product_doc):
@@ -188,17 +250,25 @@ def compare_multiple_products():
         return jsonify({"items": []}), 200
 
     db = get_db()
+    valid_ids = [pid for pid in ids if is_valid_object_id(pid)]
+    docs_by_id = (
+        {
+            str(d["_id"]): d
+            for d in db.products.find({"_id": {"$in": [ObjectId(pid) for pid in valid_ids]}})
+        }
+        if valid_ids
+        else {}
+    )
+    ordered_docs = [docs_by_id[pid] for pid in valid_ids if pid in docs_by_id]
+    offers_by_product = batch_get_product_offers_with_sync(db, ordered_docs, current_app.config)
+
     items = []
-    for pid in ids:
-        if not is_valid_object_id(pid):
-            continue
-        doc = db.products.find_one({"_id": ObjectId(pid)})
-        if not doc:
-            continue
-        offers = get_product_offers_with_sync(db, doc, current_app.config)
+    for doc in ordered_docs:
+        pid = str(doc["_id"])
+        offers = offers_by_product.get(pid, [])
         summary = summarize_offers(doc, offers)
         items.append({
-            "id": str(doc["_id"]),
+            "id": pid,
             "name": doc["name"],
             "brand": doc.get("brand", ""),
             "model_number": doc.get("model_number", ""),
@@ -273,7 +343,7 @@ def admin_upsert_offer(product_id):
     try:
         price = round(float(data.get("price")), 2)
         delivery = round(float(data.get("delivery_charge", 0) or 0), 2)
-        if price <= 0 or delivery < 0:
+        if not math.isfinite(price) or not math.isfinite(delivery) or price <= 0 or delivery < 0:
             raise ValueError
     except (TypeError, ValueError):
         return jsonify({"error": "Enter valid price and delivery charge."}), 400
@@ -283,8 +353,13 @@ def admin_upsert_offer(product_id):
         return jsonify({"error": "Availability must be 'In stock' or 'Out of stock'."}), 400
 
     variant_key = str(data.get("variant_key", "Standard")).strip() or "Standard"
-    product_url = str(data.get("product_url", "")).strip()
+    raw_product_url = str(data.get("product_url", "")).strip()
+    try:
+        product_url = clean_image_url(raw_product_url) or "" if raw_product_url else ""
+    except ValidationError:
+        return jsonify({"error": "Product URL must start with http:// or https://."}), 400
     is_demo = bool(data.get("is_demo", False))
+    source = "demo_adapter" if is_demo else "admin_verified"
     now = datetime.now(timezone.utc)
 
     offer_doc = {
@@ -298,7 +373,8 @@ def admin_upsert_offer(product_id):
         "product_url": product_url,
         "variant_key": variant_key,
         "is_demo": is_demo,
-        "source": "admin_verified" if not is_demo else "demo_adapter",
+        "source": source,
+        "source_label": offer_source_label(source, is_demo),
         "last_updated": now,
     }
 
@@ -317,6 +393,7 @@ def admin_upsert_offer(product_id):
         merchant_name=merchant_name,
         is_demo=is_demo,
     )
+    from .wishlist_alerts import check_price_alerts
     alerts_triggered = check_price_alerts(db, product_id=product_id)
 
     log_admin_activity(
@@ -342,25 +419,30 @@ def admin_upsert_offer(product_id):
 def admin_run_price_snapshots():
     db = get_db()
     products = list(db.products.find({}))
-    snapshots_created = 0
-    alerts_triggered = 0
+    offers_by_product = batch_get_product_offers_with_sync(db, products, current_app.config)
+    now = datetime.now(timezone.utc)
+    snapshot_docs = []
 
     for doc in products:
         pid = str(doc["_id"])
-        offers = get_product_offers_with_sync(db, doc, current_app.config)
+        offers = offers_by_product.get(pid, [])
         summary = summarize_offers(doc, offers)
         best = summary.get("best_verified_deal")
         snap_price = best["total_price"] if best else float(doc["price"])
-        record_price_snapshot(
-            db,
-            pid,
-            snap_price,
-            merchant_slug=best["merchant_slug"] if best else "catalog",
-            merchant_name=best["merchant_name"] if best else "Catalog",
-            is_demo=best["is_demo"] if best else False,
-        )
-        snapshots_created += 1
-        alerts_triggered += check_price_alerts(db, product_id=pid)
+        snapshot_docs.append({
+            "product_id": pid,
+            "merchant_slug": best["merchant_slug"] if best else "catalog",
+            "merchant_name": best["merchant_name"] if best else "Catalog",
+            "price": round(float(snap_price), 2),
+            "is_demo": bool(best["is_demo"]) if best else False,
+            "recorded_at": now,
+        })
+
+    if snapshot_docs:
+        db.price_history.insert_many(snapshot_docs)
+    from .wishlist_alerts import check_price_alerts
+    snapshots_created = len(snapshot_docs)
+    alerts_triggered = check_price_alerts(db)
 
     log_admin_activity(
         db,

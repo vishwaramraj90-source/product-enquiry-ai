@@ -6,7 +6,13 @@ from bson import ObjectId
 from flask import Blueprint, current_app, g, jsonify, request, send_from_directory
 
 from .auth import admin_required
-from .comparison import get_product_offers_with_sync, record_price_snapshot, summarize_offers
+from .comparison import (
+    batch_get_product_offers_with_sync,
+    fetch_offers_by_product_ids,
+    get_product_offers_with_sync,
+    record_price_snapshot,
+    summarize_offers,
+)
 from .db import get_db
 from .platforms import sync_offers_for_product
 from .security import log_admin_activity
@@ -123,6 +129,8 @@ def _public_product(doc, offer_summary=None, platform_filter=None):
         data["best_merchant_slug"] = best["merchant_slug"] if best else None
         data["best_deal_url"] = best.get("product_url") if best else None
         data["best_deal_is_demo"] = bool(best.get("is_demo", False)) if best else False
+        data["best_deal_label"] = offer_summary.get("best_deal_label")
+        data["data_status"] = offer_summary.get("data_status")
         data["offer_count"] = offer_summary["offer_count"]
         data["available_platforms"] = [
             {
@@ -133,7 +141,9 @@ def _public_product(doc, offer_summary=None, platform_filter=None):
                 "total_price": o["total_price"],
                 "availability": o["availability"],
                 "product_url": o.get("product_url", ""),
+                "variant_key": o.get("variant_key", "Standard"),
                 "is_demo": bool(o.get("is_demo", False)),
+                "source_label": o.get("source_label"),
             }
             for o in offer_summary.get("offers", [])
         ]
@@ -219,8 +229,10 @@ def serve_upload(filename):
 
 def _ensure_missing_catalog_offers(db, config):
     """Lazily populate adapter offers only for catalog products that have zero offer records."""
-    seeded_pids = set(db.product_offers.distinct("product_id"))
-    for d in db.products.find({}):
+    seeded_pids = {str(pid) for pid in db.product_offers.distinct("product_id") if pid}
+    seeded_oids = [ObjectId(pid) for pid in seeded_pids if is_valid_object_id(pid)]
+    missing_query = {"_id": {"$nin": seeded_oids}} if seeded_oids else {}
+    for d in db.products.find(missing_query):
         if str(d["_id"]) not in seeded_pids:
             sync_offers_for_product(db, d, config, only_missing=True)
 
@@ -240,6 +252,7 @@ def list_products_public():
 
     docs = list(db.products.find(query).sort("created_at", -1))
 
+    matching_ids = None
     if is_specific_platform:
         matching_ids = {
             o["product_id"]
@@ -247,9 +260,11 @@ def list_products_public():
         }
         docs = [d for d in docs if str(d["_id"]) in matching_ids]
 
+    offers_by_product = fetch_offers_by_product_ids(db, [str(d["_id"]) for d in docs])
+
     enriched = []
     for d in docs:
-        offers = list(db.product_offers.find({"product_id": str(d["_id"])}))
+        offers = offers_by_product.get(str(d["_id"]), [])
         summary = summarize_offers(d, offers) if offers else None
         item = _public_product(
             d,
@@ -313,12 +328,8 @@ def list_products_public():
 
     # Derive brand & category facets from actual available products (scoped to platform when chosen)
     facet_docs = list(db.products.find({}, {"brand": 1, "category": 1}))
-    if is_specific_platform:
-        plat_ids = {
-            o["product_id"]
-            for o in db.product_offers.find({"merchant_slug": platform_filter}, {"product_id": 1})
-        }
-        facet_docs = [d for d in facet_docs if str(d["_id"]) in plat_ids]
+    if is_specific_platform and matching_ids is not None:
+        facet_docs = [d for d in facet_docs if str(d["_id"]) in matching_ids]
 
     brands = sorted({d.get("brand", "") for d in facet_docs if d.get("brand")})
     categories = sorted({d.get("category", "") for d in facet_docs if d.get("category")})
@@ -405,10 +416,11 @@ def list_deals():
     db = get_db()
     deal_type = request.args.get("type", "best").strip().lower()
     docs = list(db.products.find({}).sort("created_at", -1))
+    offers_by_product = batch_get_product_offers_with_sync(db, docs, current_app.config)
 
     items = []
     for d in docs:
-        offers = get_product_offers_with_sync(db, d, current_app.config)
+        offers = offers_by_product.get(str(d["_id"]), [])
         summary = summarize_offers(d, offers)
         item = _public_product(d, offer_summary=summary)
         item["verified_savings"] = summary["verified_savings"]

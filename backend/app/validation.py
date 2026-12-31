@@ -38,6 +38,23 @@ def is_valid_object_id(value):
     return bool(OBJECT_ID_RE.match(str(value)))
 
 
+def get_allowed_categories(db=None):
+    """Return default categories combined with custom admin-created categories from MongoDB."""
+    allowed = list(current_app.config.get("PRODUCT_CATEGORIES", []))
+    seen = {c.casefold() for c in allowed}
+    target_db = db if db is not None else current_app.extensions.get("db")
+    if target_db is not None:
+        try:
+            for doc in target_db.categories.find({}, {"name": 1}):
+                name = str(doc.get("name") or "").strip()
+                if name and name.casefold() not in seen:
+                    allowed.append(name)
+                    seen.add(name.casefold())
+        except Exception:
+            pass
+    return allowed
+
+
 def _parse_price(raw, errors):
     try:
         price = Decimal(str(raw).strip())
@@ -89,10 +106,13 @@ def clean_product_fields(form, partial=False):
 
     if not partial or present("category"):
         category = str(form.get("category", "")).strip()
-        if category not in current_app.config["PRODUCT_CATEGORIES"]:
+        allowed_categories = get_allowed_categories()
+        allowed_lookup = {c.casefold(): c for c in allowed_categories}
+        canonical = allowed_lookup.get(category.casefold())
+        if not canonical:
             errors["category"] = "Choose a valid category."
         else:
-            cleaned["category"] = category
+            cleaned["category"] = canonical
 
     if not partial or present("price"):
         price = _parse_price(form.get("price", ""), errors)

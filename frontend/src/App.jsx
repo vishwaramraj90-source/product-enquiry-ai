@@ -18,6 +18,8 @@ import AboutPage from "./pages/AboutPage";
 import ContactPage from "./pages/ContactPage";
 import UserLoginPage from "./pages/LoginPage";
 import RegisterPage from "./pages/RegisterPage";
+import ForgotPasswordPage from "./pages/ForgotPasswordPage";
+import ResetPasswordPage from "./pages/ResetPasswordPage";
 
 import UserDashboardPage from "./pages/user/UserDashboardPage";
 import WishlistPage from "./pages/user/WishlistPage";
@@ -30,6 +32,7 @@ import LoginPage from "./pages/admin/LoginPage";
 import DashboardPage from "./pages/admin/DashboardPage";
 import ProductsPage from "./pages/admin/ProductsPage";
 import ProductFormPage from "./pages/admin/ProductFormPage";
+import CategoriesManagementPage from "./pages/admin/CategoriesManagementPage";
 import EnquiriesPage from "./pages/admin/EnquiriesPage";
 import NotificationsPage from "./pages/admin/NotificationsPage";
 import PriceManagementPage from "./pages/admin/PriceManagementPage";
@@ -59,6 +62,8 @@ function AppContent() {
       <Route path="/contact" element={<ContactPage />} />
       <Route path="/login" element={<UserLoginPage />} />
       <Route path="/register" element={<RegisterPage />} />
+      <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+      <Route path="/reset-password" element={<ResetPasswordPage />} />
 
       {/* User Protected Routes */}
       <Route
@@ -101,6 +106,7 @@ function AppContent() {
         <Route path="/admin/products" element={<ProductsPage />} />
         <Route path="/admin/products/add" element={<ProductFormPage />} />
         <Route path="/admin/products/edit/:id" element={<ProductFormPage />} />
+        <Route path="/admin/categories" element={<CategoriesManagementPage />} />
         <Route path="/admin/prices" element={<PriceManagementPage />} />
         <Route path="/admin/platforms" element={<PlatformsPage />} />
         <Route path="/admin/users" element={<UsersPage />} />

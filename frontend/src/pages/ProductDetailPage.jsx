@@ -78,6 +78,10 @@ export default function ProductDetailPage() {
       });
       if (data.offers?.length) {
         setCompareData(data);
+        const lowest = data.best_verified_deal?.total_price || data.lowest_total_price;
+        if (lowest) {
+          setTargetPrice(String(Math.max(1, Math.round(lowest * 0.9))));
+        }
       }
     } catch {
       // Keep existing offers if variant filter has none.
@@ -107,18 +111,20 @@ export default function ProductDetailPage() {
   async function createPriceAlert(event) {
     event.preventDefault();
     if (!isUserAuthenticated) {
-      navigate("/login", { state: { from: `/products/${id}` } });
+      navigate("/login", { state: { from: `/products/${id}#price-alert` } });
       return;
     }
     try {
-      const { data } = await api.post("/alerts", {
+      const payload = {
         product_id: id,
         target_price: Number(targetPrice),
-      });
+      };
+      if (selectedVariant) payload.variant_key = selectedVariant;
+      const { data } = await api.post("/alerts", payload);
       setActionMsg(
         data.alert?.status === "triggered"
           ? "Alert created and immediately matched current lowest price!"
-          : `Price alert set for ${formatPrice(targetPrice)}.`
+          : `Price alert set for ${formatPrice(targetPrice)}${selectedVariant ? ` (${selectedVariant})` : ""}.`
       );
     } catch (err) {
       setActionMsg(errorMessage(err, "Could not create price alert."));
@@ -131,6 +137,12 @@ export default function ProductDetailPage() {
       : Number(b.total_price) - Number(a.total_price)
   );
   const bestDeal = compareData?.best_verified_deal || product?.best_verified_deal;
+  const inStockTotals = offers
+    .filter((o) => String(o.availability || "").toLowerCase() === "in stock")
+    .map((o) => Number(o.total_price || o.price || 0));
+  const highestInStock = inStockTotals.length > 1 ? Math.max(...inStockTotals) : 0;
+  const bestTotal = Number(bestDeal?.total_price || product?.price || 0);
+  const savingsVsHighest = highestInStock > bestTotal ? highestInStock - bestTotal : 0;
 
   return (
     <div className="min-h-screen bg-slate-50">
@@ -155,40 +167,56 @@ export default function ProductDetailPage() {
 
             {/* HERO DETAIL CARD */}
             <section className="card grid gap-8 lg:grid-cols-2">
-              <div className="flex aspect-square items-center justify-center rounded-2xl bg-slate-50 p-6">
+              <div className="flex aspect-square items-center justify-center rounded-2xl bg-gradient-to-b from-slate-50 to-violet-50/40 p-6 ring-1 ring-slate-100">
                 <ProductImage src={product.image_url} alt={product.name} className="h-full w-full object-contain" />
               </div>
 
               <div className="flex flex-col space-y-4">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="badge-brand">{product.category}</span>
-                  {product.brand && <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-700">{product.brand}</span>}
-                  {product.model_number && <span className="text-xs text-slate-400">Model: {product.model_number}</span>}
+                  {product.brand && (
+                    <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-700">
+                      {product.brand}
+                    </span>
+                  )}
+                  {product.model_number && (
+                    <span className="text-xs text-slate-400">Model: {product.model_number}</span>
+                  )}
+                  {product.rating != null && (
+                    <span className="rounded-full bg-amber-50 px-2.5 py-0.5 text-xs font-bold text-amber-700 ring-1 ring-amber-200">
+                      ★ {product.rating}
+                    </span>
+                  )}
                 </div>
 
                 <h1 className="text-3xl font-extrabold text-slate-900">{product.name}</h1>
 
                 <div className="flex flex-wrap items-baseline gap-3">
                   <span className="text-3xl font-extrabold text-brand">
-                    {formatPrice(bestDeal?.total_price || product.price)}
+                    {formatPrice(bestTotal)}
                   </span>
-                  {product.mrp && product.mrp > (bestDeal?.total_price || product.price) && (
+                  {product.mrp && product.mrp > bestTotal && (
                     <span className="text-base text-slate-400 line-through">
                       {formatPrice(product.mrp)}
                     </span>
                   )}
-                  {compareData?.verified_savings > 0 && (
+                  {(compareData?.verified_savings > 0 || savingsVsHighest > 0) && (
                     <span className="rounded-full bg-emerald-100 px-3 py-1 text-xs font-bold text-emerald-700">
-                      Save {formatPrice(compareData.verified_savings)}
-                    </span>
-                  )}
-                  {bestDeal?.merchant_name && (
-                    <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-600">
-                      <span>Best on</span>
-                      <PlatformLogo slug={bestDeal.merchant_slug} name={bestDeal.merchant_name} size="xs" />
+                      Save {formatPrice(savingsVsHighest > 0 ? savingsVsHighest : compareData.verified_savings)}
+                      {savingsVsHighest > 0 ? " vs highest offer" : ""}
                     </span>
                   )}
                 </div>
+
+                {bestDeal?.merchant_name && (
+                  <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-600">
+                    <span>Best price on</span>
+                    <PlatformLogo slug={bestDeal.merchant_slug} name={bestDeal.merchant_name} size="xs" />
+                    <span className={bestDeal.is_demo ? "badge-demo" : "badge-live"}>
+                      {bestDeal.is_demo ? "Demo Estimate" : bestDeal.source_label || "Official API"}
+                    </span>
+                  </div>
+                )}
 
                 <p className="text-sm leading-6 text-slate-600">
                   {product.description || "Compare verified offers across shopping platforms."}
@@ -203,10 +231,10 @@ export default function ProductDetailPage() {
                           key={v}
                           type="button"
                           onClick={() => handleVariantChange(v)}
-                          className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
+                          className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
                             selectedVariant === v
-                              ? "bg-brand text-white"
-                              : "border border-slate-200 bg-white text-slate-700"
+                              ? "bg-brand text-white shadow-sm"
+                              : "border border-slate-200 bg-white text-slate-700 hover:border-brand/40"
                           }`}
                         >
                           {v}
@@ -237,10 +265,21 @@ export default function ProductDetailPage() {
                 </div>
 
                 {/* Price Alert Form */}
-                <form onSubmit={createPriceAlert} className="rounded-xl border border-violet-100 bg-violet-50/70 p-4 space-y-2">
-                  <p className="text-xs font-bold uppercase tracking-wider text-brand">
-                    Set Target Price Alert
-                  </p>
+                <form
+                  id="price-alert"
+                  onSubmit={createPriceAlert}
+                  className="rounded-xl border border-violet-200 bg-violet-50/70 p-4 space-y-2 scroll-mt-24"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs font-bold uppercase tracking-wider text-brand">
+                      Set Target Price Alert
+                    </p>
+                    {selectedVariant && (
+                      <span className="text-[11px] font-medium text-slate-500">
+                        Variant: {selectedVariant}
+                      </span>
+                    )}
+                  </div>
                   <div className="flex gap-2">
                     <input
                       type="number"
@@ -266,7 +305,7 @@ export default function ProductDetailPage() {
               </div>
             </section>
 
-            {/* MERCHANT OFFERS TABLE */}
+            {/* MERCHANT OFFERS SECTION */}
             <section className="card space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
@@ -288,7 +327,56 @@ export default function ProductDetailPage() {
                 </select>
               </div>
 
-              <div className="overflow-x-auto">
+              {/* Mobile offer cards */}
+              <div className="space-y-3 md:hidden">
+                {offers.map((o) => {
+                  const isBest =
+                    bestDeal &&
+                    o.merchant_slug === bestDeal.merchant_slug &&
+                    o.variant_key === (bestDeal.variant_key || o.variant_key);
+                  return (
+                    <div
+                      key={`${o.merchant_slug}-${o.variant_key}`}
+                      className={`rounded-xl border p-3.5 text-xs space-y-2 ${
+                        isBest ? "border-emerald-300 bg-emerald-50/50" : "border-slate-200 bg-white"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <PlatformLogo slug={o.merchant_slug} name={o.merchant_name} size="sm" />
+                          {isBest && (
+                            <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-extrabold text-white">
+                              BEST DEAL
+                            </span>
+                          )}
+                          <span className={o.is_demo ? "badge-demo" : "badge-live"}>
+                            {o.is_demo ? "Demo Estimate" : o.source_label || "Official API"}
+                          </span>
+                        </div>
+                        <span className="text-base font-extrabold text-brand">{formatPrice(o.total_price)}</span>
+                      </div>
+                      <div className="flex items-center justify-between text-slate-600">
+                        <span>
+                          {o.variant_key} · {o.delivery_charge > 0 ? `+${formatPrice(o.delivery_charge)} delivery` : "Free delivery"} · {o.availability}
+                        </span>
+                        {o.product_url && (
+                          <a
+                            href={o.product_url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="font-bold text-brand hover:underline"
+                          >
+                            Visit ↗
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Desktop offers table */}
+              <div className="hidden overflow-x-auto md:block">
                 <table className="min-w-full divide-y divide-slate-200 text-sm">
                   <thead className="bg-slate-50 text-left text-xs uppercase text-slate-500">
                     <tr>
@@ -322,11 +410,9 @@ export default function ProductDetailPage() {
                                   BEST DEAL
                                 </span>
                               )}
-                              {o.is_demo && (
-                                <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
-                                  Demo Estimate
-                                </span>
-                              )}
+                              <span className={o.is_demo ? "badge-demo" : "badge-live"}>
+                                {o.is_demo ? "Demo Estimate" : o.source_label || "Official API"}
+                              </span>
                             </div>
                           </td>
                           <td className="px-4 py-3 text-slate-600">{o.variant_key}</td>
@@ -394,9 +480,9 @@ export default function ProductDetailPage() {
                 {Object.keys(product.specs || {}).length > 0 ? (
                   <dl className="divide-y divide-slate-100 text-xs">
                     {Object.entries(product.specs).map(([k, v]) => (
-                      <div key={k} className="flex justify-between py-2">
+                      <div key={k} className="flex justify-between gap-3 py-2">
                         <dt className="font-medium text-slate-500">{k}</dt>
-                        <dd className="font-semibold text-slate-900">{String(v)}</dd>
+                        <dd className="text-right font-semibold text-slate-900">{String(v)}</dd>
                       </div>
                     ))}
                   </dl>

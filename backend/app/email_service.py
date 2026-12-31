@@ -646,3 +646,44 @@ def send_price_alert_email(to_email, user_name, product_name, current_price, tar
         html_body=html_body,
         idempotency_key=idem,
     )
+
+
+def send_password_reset_email(user, reset_url, expires_minutes=30):
+    """Send a password reset email containing a single-use expiring link."""
+    email = str(user.get("email") or "").strip()
+    if not email:
+        return False
+    config = current_app.config
+    sender = str(config.get("MAIL_FROM") or config.get("MAIL_USERNAME") or "").strip()
+    name = str(user.get("name") or "Shopper").strip()
+    safe_url = html.escape(str(reset_url), quote=True)
+
+    subject = "Reset Your PricePilot AI Password"
+    text_body = (
+        f"Hello {name},\n\n"
+        "We received a request to reset your PricePilot AI password.\n\n"
+        f"Reset your password using this link (expires in {expires_minutes} minutes):\n"
+        f"{reset_url}\n\n"
+        "If you did not request a password reset, you can safely ignore this email.\n\n"
+        "— PricePilot AI Team"
+    )
+    html_body = f"""
+        <div style="font-family: Arial, sans-serif; color: #1e293b; max-width: 600px;">
+          <h2 style="color: #7c3aed; margin-bottom: 12px;">Password Reset Request</h2>
+          <p>Hello {html.escape(name)},</p>
+          <p>We received a request to reset your <strong>PricePilot AI</strong> password. This link expires in <strong>{int(expires_minutes)} minutes</strong> and can only be used once.</p>
+          <p style="margin: 20px 0;">
+            <a href="{safe_url}" style="background: #7c3aed; color: #ffffff; padding: 12px 20px; border-radius: 8px; text-decoration: none; display: inline-block; font-weight: 600;">Reset Password</a>
+          </p>
+          <p style="color: #64748b; font-size: 12px;">If the button doesn't work, copy and paste this link into your browser:<br>{safe_url}</p>
+          <p style="color: #64748b; font-size: 13px;">If you did not request this, you can safely ignore this email.</p>
+          <p style="color: #64748b; font-size: 13px;">— PricePilot AI Team</p>
+        </div>
+    """
+    msg = _build_email_message(email, sender or "noreply@localhost", subject, text_body, html_body)
+    return _send_email(
+        msg,
+        "Password reset",
+        text_body=text_body,
+        html_body=html_body,
+    )

@@ -1,4 +1,3 @@
-
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -28,7 +27,7 @@ describe("Chatbot Component", () => {
       screen.getByRole("button", { name: "Open chatbot" })
     );
 
-    expect(screen.getByText("Product Enquiry AI")).toBeInTheDocument();
+    expect(screen.getByText("PricePilot AI")).toBeInTheDocument();
 
     expect(
       screen.getByPlaceholderText("Ask about our products...")
@@ -48,7 +47,7 @@ describe("Chatbot Component", () => {
     const user = userEvent.setup();
 
     api.post.mockResolvedValue({
-      data: { reply: "We have wireless headphones available." },
+      data: { reply: "We have wireless headphones available.", mode: "gemini" },
     });
 
     render(<Chatbot />);
@@ -73,6 +72,20 @@ describe("Chatbot Component", () => {
     expect(api.post).toHaveBeenCalledWith("/assistant/chat", {
       message: "What products are available?",
     });
+  });
+
+  it("supports quick prompt buttons inside the chatbot widget", async () => {
+    const user = userEvent.setup();
+    api.post.mockResolvedValue({
+      data: { reply: "Top deals under ₹2000.", mode: "fallback" },
+    });
+
+    render(<Chatbot />);
+    await user.click(screen.getByRole("button", { name: "Open chatbot" }));
+    await user.click(screen.getByRole("button", { name: "Best deals under ₹2000" }));
+
+    expect(await screen.findByText("Top deals under ₹2000.")).toBeInTheDocument();
+    expect(screen.getByText("Offline AI Fallback")).toBeInTheDocument();
   });
 
   it("shows the loading indicator while waiting for AI", async () => {
@@ -137,7 +150,7 @@ describe("Chatbot Component", () => {
     ).toBeInTheDocument();
   });
 
-  it("renders recommended product image and triggers enquiry selection", async () => {
+  it("renders recommended product image, marketplace logo, demo status, Compare link, and triggers enquiry", async () => {
     const user = userEvent.setup();
     const onSelectProduct = vi.fn();
     const recommendedProduct = {
@@ -146,6 +159,10 @@ describe("Chatbot Component", () => {
       category: "Electronics",
       description: "Ergonomic wireless mouse",
       price: 899,
+      lowest_total_price: 849,
+      best_merchant: "Flipkart",
+      best_merchant_slug: "flipkart",
+      best_deal_is_demo: true,
       availability: "In stock",
       image_url:
         "https://res.cloudinary.com/hjz7hkxj/image/upload/v1797080326/0b2fe0d961ee4b9e816199dfa227a9ac.png",
@@ -154,6 +171,7 @@ describe("Chatbot Component", () => {
     api.post.mockResolvedValue({
       data: {
         reply: "Check out our Wireless Mouse.",
+        mode: "gemini",
         products: [recommendedProduct],
       },
     });
@@ -169,6 +187,12 @@ describe("Chatbot Component", () => {
 
     const img = await screen.findByRole("img", { name: "Wireless Mouse" });
     expect(img).toHaveAttribute("src", recommendedProduct.image_url);
+    expect(screen.getByAltText("Flipkart logo")).toBeInTheDocument();
+    expect(screen.getByText("Demo Estimate")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Compare Prices" })).toHaveAttribute(
+      "href",
+      "/compare?ids=mouse-1"
+    );
 
     await user.click(screen.getByRole("button", { name: "Send Enquiry" }));
     expect(onSelectProduct).toHaveBeenCalledWith(recommendedProduct);

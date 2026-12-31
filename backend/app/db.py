@@ -39,6 +39,9 @@ def _ensure_indexes(db):
     # PricePilot AI collections
     db.users.create_index([("user_id", ASCENDING)], unique=True)
     db.users.create_index([("email", ASCENDING)], unique=True)
+    db.password_resets.create_index([("token_hash", ASCENDING)], unique=True)
+    db.password_resets.create_index([("expires_at", ASCENDING)], expireAfterSeconds=0)
+    db.password_resets.create_index([("user_id", ASCENDING), ("used", ASCENDING)])
     db.categories.create_index([("slug", ASCENDING)], unique=True)
     db.merchants.create_index([("slug", ASCENDING)], unique=True)
     db.product_offers.create_index(

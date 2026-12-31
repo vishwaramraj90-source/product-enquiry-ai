@@ -12,7 +12,13 @@ from .ai_modules import (
     match_score,
     recommend_products,
 )
-from .comparison import get_price_history_summary, get_product_offers_with_sync, summarize_offers
+from .comparison import (
+    batch_get_product_offers_with_sync,
+    fetch_offers_by_product_ids,
+    get_price_history_summary,
+    summarize_offers,
+)
+from .config import DEFAULT_GEMINI_FALLBACK_MODELS, DEFAULT_GEMINI_MODEL
 from .db import get_db
 from .security import rate_limit
 from .uploads import resolve_image_url
@@ -36,6 +42,21 @@ def _serialize_ai_product(product, offer_summary=None):
         ),
         "best_merchant": (
             offer_summary["best_verified_deal"]["merchant_name"]
+            if offer_summary and offer_summary.get("best_verified_deal")
+            else None
+        ),
+        "best_merchant_slug": (
+            offer_summary["best_verified_deal"]["merchant_slug"]
+            if offer_summary and offer_summary.get("best_verified_deal")
+            else None
+        ),
+        "best_deal_is_demo": (
+            bool(offer_summary["best_verified_deal"].get("is_demo", False))
+            if offer_summary and offer_summary.get("best_verified_deal")
+            else False
+        ),
+        "best_deal_label": (
+            offer_summary["best_verified_deal"].get("source_label")
             if offer_summary and offer_summary.get("best_verified_deal")
             else None
         ),
@@ -75,6 +96,53 @@ def _fallback_chat_reply(message, products_with_offers):
         recommended.append(_serialize_ai_product(raw, summary))
 
     return "\n".join(lines), recommended
+
+
+def _candidate_gemini_models(config):
+    """Return deduplicated primary + fallback Gemini model names with safe defaults."""
+    primary = str(config.get("GEMINI_MODEL") or "").strip() or DEFAULT_GEMINI_MODEL
+    fallbacks = config.get("GEMINI_FALLBACK_MODELS")
+    if fallbacks is None:
+        fallbacks = DEFAULT_GEMINI_FALLBACK_MODELS
+    candidates = []
+    for model in [primary, *list(fallbacks)]:
+        clean = str(model or "").strip()
+        if clean and clean not in candidates:
+            candidates.append(clean)
+    return candidates or [DEFAULT_GEMINI_MODEL]
+
+
+def _generate_with_gemini_fallback(api_key, prompt, config):
+    """Try configured Gemini model and gracefully fall back across backup models."""
+    client = genai.Client(api_key=api_key)
+    candidates = _candidate_gemini_models(config)
+    last_error = None
+    for idx, model_name in enumerate(candidates):
+        try:
+            response = client.models.generate_content(
+                model=model_name,
+                contents=prompt,
+            )
+            text = (getattr(response, "text", None) or "").strip()
+            if text:
+                return text, model_name
+            last_error = ValueError(f"Empty response from model {model_name}")
+            current_app.logger.warning(
+                "Gemini model %s returned empty text%s",
+                model_name,
+                "; trying fallback model" if idx < len(candidates) - 1 else "",
+            )
+        except Exception as exc:
+            last_error = exc
+            current_app.logger.warning(
+                "Gemini model %s failed (%s)%s",
+                model_name,
+                type(exc).__name__,
+                "; trying fallback model" if idx < len(candidates) - 1 else "",
+            )
+    if last_error:
+        raise last_error
+    raise RuntimeError("No Gemini model candidates available.")
 
 
 def _save_conversation(db, session_id, user_message, assistant_reply, product_ids):
@@ -126,10 +194,11 @@ def chat():
         ).limit(100)
     )
 
+    offers_by_product = fetch_offers_by_product_ids(db, [str(p["_id"]) for p in products])
     products_with_offers = []
     product_details = []
     for product in products:
-        offers = list(db.product_offers.find({"product_id": str(product["_id"])}))
+        offers = offers_by_product.get(str(product["_id"]), [])
         summary = summarize_offers(product, offers) if offers else {
             "lowest_total_price": float(product.get("price", 0)),
             "best_verified_deal": None,
@@ -163,9 +232,9 @@ def chat():
             "availability": "In stock" if product.get("stock", 0) > 0 else "Out of stock",
         })
 
-    api_key = current_app.config.get("GEMINI_API_KEY")
+    api_key = str(current_app.config.get("GEMINI_API_KEY") or "").strip()
     if not api_key:
-        if current_app.config.get("TESTING"):
+        if current_app.config.get("TESTING") and not current_app.config.get("ALLOW_AI_FALLBACK_IN_TESTS"):
             return jsonify({"error": "AI assistant is not configured."}), 503
         reply, rec_products = _fallback_chat_reply(message, products_with_offers)
         _save_conversation(db, session_id, message, reply, [p["id"] for p in rec_products])
@@ -197,14 +266,7 @@ AVAILABLE PRODUCTS:
 CUSTOMER QUESTION:
 {message}
 """
-        client = genai.Client(api_key=api_key)
-        response = client.models.generate_content(
-            model=current_app.config.get("GEMINI_MODEL", "gemini-3.5-flash-lite"),
-            contents=prompt,
-        )
-        answer = response.text
-        if not answer:
-            return jsonify({"error": "I couldn't generate a response. Please try again."}), 502
+        answer, model_used = _generate_with_gemini_fallback(api_key, prompt, current_app.config)
 
         answer_lower = answer.casefold()
         recommended_products = []
@@ -219,6 +281,7 @@ CUSTOMER QUESTION:
             "reply": answer,
             "products": recommended_products,
             "mode": "gemini",
+            "model": model_used,
             "session_id": session_id,
         }), 200
 
@@ -247,10 +310,11 @@ def ai_recommendations():
             pass
 
     docs = list(db.products.find({}).limit(100))
+    offers_by_product = batch_get_product_offers_with_sync(db, docs, current_app.config)
     enriched = []
     by_id = {}
     for d in docs:
-        offers = get_product_offers_with_sync(db, d, current_app.config)
+        offers = offers_by_product.get(str(d["_id"]), [])
         summary = summarize_offers(d, offers)
         item = _serialize_ai_product(d, summary)
         item["rating"] = d.get("rating")
@@ -296,14 +360,22 @@ def ai_compare_products():
         return jsonify({"error": "Select at least 2 products to compare."}), 400
 
     db = get_db()
+    valid_ids = [pid for pid in ids[:4] if is_valid_object_id(pid)]
+    docs_by_id = (
+        {
+            str(d["_id"]): d
+            for d in db.products.find({"_id": {"$in": [ObjectId(pid) for pid in valid_ids]}})
+        }
+        if valid_ids
+        else {}
+    )
+    ordered_docs = [docs_by_id[pid] for pid in valid_ids if pid in docs_by_id]
+    offers_by_product = batch_get_product_offers_with_sync(db, ordered_docs, current_app.config)
     products = []
-    for pid in ids[:4]:
-        if is_valid_object_id(pid):
-            doc = db.products.find_one({"_id": ObjectId(pid)})
-            if doc:
-                offers = get_product_offers_with_sync(db, doc, current_app.config)
-                summary = summarize_offers(doc, offers)
-                products.append({"doc": doc, "summary": summary})
+    for doc in ordered_docs:
+        offers = offers_by_product.get(str(doc["_id"]), [])
+        summary = summarize_offers(doc, offers)
+        products.append({"doc": doc, "summary": summary})
 
     if len(products) < 2:
         return jsonify({"error": "At least 2 valid products are required."}), 400

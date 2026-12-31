@@ -89,7 +89,7 @@ export default function PriceManagementPage() {
         <div>
           <h1 className="text-2xl font-bold text-slate-900">Price &amp; Offer Management</h1>
           <p className="text-sm text-slate-500">
-            Update verified merchant offers, record price snapshots, and trigger price alerts.
+            Update verified merchant offers, delivery charges, price snapshots, and trigger alerts.
           </p>
         </div>
         <button type="button" onClick={runSnapshots} disabled={snapBusy} className="btn-primary">
@@ -195,6 +195,7 @@ export default function PriceManagementPage() {
                     type="checkbox"
                     checked={form.is_demo}
                     onChange={(e) => setForm({ ...form, is_demo: e.target.checked })}
+                    className="h-4 w-4 rounded border-slate-300 text-brand focus:ring-brand"
                   />
                   Mark as Demo Estimate
                 </label>
@@ -212,12 +213,13 @@ export default function PriceManagementPage() {
                   <th className="px-4 py-3">Platform</th>
                   <th className="px-4 py-3">Variant</th>
                   <th className="px-4 py-3">Price</th>
+                  <th className="px-4 py-3">Delivery</th>
                   <th className="px-4 py-3">Total</th>
                   <th className="px-4 py-3">Source</th>
                   <th className="px-4 py-3">Status</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-slate-100 bg-white">
                 {offers.map((o) => (
                   <tr key={`${o.merchant_slug}-${o.variant_key}`}>
                     <td className="px-4 py-3 font-bold text-slate-900">
@@ -225,11 +227,16 @@ export default function PriceManagementPage() {
                     </td>
                     <td className="px-4 py-3 text-slate-600">{o.variant_key}</td>
                     <td className="px-4 py-3 text-slate-800">{formatPrice(o.price)}</td>
-                    <td className="px-4 py-3 font-bold text-brand">{formatPrice(o.total_price)}</td>
-                    <td className="px-4 py-3 text-xs text-slate-500">
-                      {o.is_demo ? "Demo Adapter" : "Verified"}
+                    <td className="px-4 py-3 text-slate-600">
+                      {o.delivery_charge > 0 ? formatPrice(o.delivery_charge) : "Free"}
                     </td>
-                    <td className="px-4 py-3 text-xs font-semibold">{o.availability}</td>
+                    <td className="px-4 py-3 font-bold text-brand">{formatPrice(o.total_price)}</td>
+                    <td className="px-4 py-3">
+                      <span className={o.is_demo ? "badge-demo" : "badge-live"}>
+                        {o.source_label || (o.is_demo ? "Demo Estimate" : "Admin Verified")}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 text-xs font-semibold text-slate-700">{o.availability}</td>
                   </tr>
                 ))}
               </tbody>

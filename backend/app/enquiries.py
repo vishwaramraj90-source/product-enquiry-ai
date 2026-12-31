@@ -15,6 +15,7 @@ from .config import (
     validate_smtp_config,
 )
 from .db import get_db
+from .security import rate_limit
 from .notifications import (
     ADMIN_RECIPIENT,
     create_customer_token,
@@ -72,6 +73,7 @@ def _enquiry_data(doc):
 
 # Customer submits an enquiry
 @bp.route("/api/enquiries", methods=["POST"])
+@rate_limit("enquiries-create", limit=10, window_seconds=60)
 def create_enquiry():
     data = request.get_json(silent=True) or {}
 
@@ -535,6 +537,7 @@ def list_customer_enquiries():
 # Customer sends a follow-up message on their own enquiry
 @bp.route("/api/customer/enquiries/<enquiry_id>/messages", methods=["POST"])
 @customer_required
+@rate_limit("customer-enquiry-messages", limit=20, window_seconds=60)
 def customer_followup_message(enquiry_id):
     if not is_valid_object_id(enquiry_id):
         return _error("Enquiry not found.", 404)

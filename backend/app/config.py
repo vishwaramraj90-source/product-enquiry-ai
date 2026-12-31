@@ -16,6 +16,8 @@ load_dotenv(
 )
 
 DEV_SECRET_PLACEHOLDER = "dev-only-change-me"
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_GEMINI_FALLBACK_MODELS = ("gemini-flash-latest",)
 
 # Product categories
 PRODUCT_CATEGORIES = [
@@ -110,8 +112,16 @@ class Config:
     )
 
     # Gemini AI
-    GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
-    GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
+    GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
+    GEMINI_MODEL = os.getenv("GEMINI_MODEL", "").strip() or DEFAULT_GEMINI_MODEL
+    GEMINI_FALLBACK_MODELS = [
+        m.strip()
+        for m in os.getenv(
+            "GEMINI_FALLBACK_MODELS",
+            ",".join(DEFAULT_GEMINI_FALLBACK_MODELS),
+        ).split(",")
+        if m.strip()
+    ]
 
     # Cloudinary image storage
     CLOUDINARY_CLOUD_NAME = os.getenv("CLOUDINARY_CLOUD_NAME", "").strip() or _cld_url_cloud
@@ -162,13 +172,21 @@ class Config:
     AMAZON_PAAPI_KEY = os.getenv("AMAZON_PAAPI_KEY", "").strip()
     AMAZON_PAAPI_SECRET = os.getenv("AMAZON_PAAPI_SECRET", "").strip()
     AMAZON_PARTNER_TAG = os.getenv("AMAZON_PARTNER_TAG", "").strip()
+    AMAZON_PAAPI_HOST = os.getenv("AMAZON_PAAPI_HOST", "webservices.amazon.in").strip()
+    AMAZON_PAAPI_REGION = os.getenv("AMAZON_PAAPI_REGION", "eu-west-1").strip()
     FLIPKART_AFFILIATE_ID = os.getenv("FLIPKART_AFFILIATE_ID", "").strip()
     FLIPKART_AFFILIATE_TOKEN = os.getenv("FLIPKART_AFFILIATE_TOKEN", "").strip()
     MEESHO_PARTNER_API_KEY = os.getenv("MEESHO_PARTNER_API_KEY", "").strip()
+    MEESHO_PARTNER_API_URL = os.getenv("MEESHO_PARTNER_API_URL", "").strip()
     MYNTRA_PARTNER_API_KEY = os.getenv("MYNTRA_PARTNER_API_KEY", "").strip()
+    MYNTRA_PARTNER_API_URL = os.getenv("MYNTRA_PARTNER_API_URL", "").strip()
+    PLATFORM_API_TIMEOUT_SECONDS = max(1, _int_env("PLATFORM_API_TIMEOUT_SECONDS", 6))
+    PLATFORM_API_MAX_RETRIES = max(0, _int_env("PLATFORM_API_MAX_RETRIES", 2))
+    PLATFORM_CACHE_TTL_SECONDS = max(10, _int_env("PLATFORM_CACHE_TTL_SECONDS", 300))
 
     # Security & Rate Limiting
     RATE_LIMIT_ENABLED = _bool_env("RATE_LIMIT_ENABLED", default=True)
+    PASSWORD_RESET_EXPIRES_MINUTES = _int_env("PASSWORD_RESET_EXPIRES_MINUTES", 30)
     PRICE_ALERT_INTERVAL_SECONDS = _int_env("PRICE_ALERT_INTERVAL_SECONDS", 300)
     ENABLE_BACKGROUND_SCHEDULER = _bool_env("ENABLE_BACKGROUND_SCHEDULER", default=False)
 
@@ -181,6 +199,11 @@ class Config:
         ).split(",")
         if origin.strip()
     ]
+
+    FRONTEND_URL = (
+        os.getenv("FRONTEND_URL", "").strip().rstrip("/")
+        or (CORS_ORIGINS[0] if CORS_ORIGINS else "http://localhost:5173")
+    )
 
     # Image uploads (local fallback when Cloudinary is not configured)
     UPLOAD_FOLDER = os.getenv(

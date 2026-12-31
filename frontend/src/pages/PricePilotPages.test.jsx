@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import SearchPage from "./SearchPage";
@@ -128,20 +128,22 @@ describe("PricePilot AI Search & Compare Pages", () => {
       </MemoryRouter>
     );
 
-    expect(await screen.findByText("Boat Rockerz")).toBeInTheDocument();
-    expect(screen.getByText("Battery")).toBeInTheDocument();
-    expect(screen.getByText("20h")).toBeInTheDocument();
-    expect(screen.getByText("BEST DEAL")).toBeInTheDocument();
-    expect(screen.getAllByText("Demo Estimate").length).toBeGreaterThanOrEqual(2);
-    expect(screen.getAllByAltText("Flipkart logo").length).toBeGreaterThanOrEqual(2);
-    expect(screen.getByAltText("Amazon logo")).toBeInTheDocument();
+    const table = await screen.findByRole("table");
+    const t = within(table);
+    expect(t.getByText("Boat Rockerz")).toBeInTheDocument();
+    expect(t.getByText("Battery")).toBeInTheDocument();
+    expect(t.getByText("20h")).toBeInTheDocument();
+    expect(t.getByText("BEST DEAL")).toBeInTheDocument();
+    expect(t.getAllByText("Demo Estimate").length).toBeGreaterThanOrEqual(2);
+    expect(t.getAllByAltText("Flipkart logo").length).toBeGreaterThanOrEqual(2);
+    expect(t.getByAltText("Amazon logo")).toBeInTheDocument();
 
     // Verify sorting switches order cleanly from ascending to descending
     const sortSelect = screen.getByLabelText("Sort Offers:");
     expect(sortSelect).toHaveValue("asc");
     await user.selectOptions(sortSelect, "desc");
     expect(sortSelect).toHaveValue("desc");
-    const dealLinks = screen.getAllByRole("link", { name: /View Deal/i });
+    const dealLinks = t.getAllByRole("link", { name: /View Deal/i });
     expect(dealLinks[0]).toHaveAttribute("href", "https://www.amazon.in/s?k=Boat+Rockerz");
     expect(dealLinks[1]).toHaveAttribute("href", "https://www.flipkart.com/search?q=Boat+Rockerz");
   });
@@ -183,9 +185,10 @@ describe("PricePilot AI Search & Compare Pages", () => {
     );
 
     expect(await screen.findByText("Compare Platform Offers")).toBeInTheDocument();
-    expect(screen.getAllByAltText("Amazon logo").length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByAltText("Meesho logo")).toBeInTheDocument();
-    expect(screen.getByAltText("Myntra logo")).toBeInTheDocument();
+    const offerTable = within(screen.getByRole("table"));
+    expect(offerTable.getAllByAltText("Amazon logo").length).toBeGreaterThanOrEqual(1);
+    expect(offerTable.getByAltText("Meesho logo")).toBeInTheDocument();
+    expect(offerTable.getByAltText("Myntra logo")).toBeInTheDocument();
   });
 
   it("renders PlatformShopPage with platform-specific categories, View Deal URL, and platform switching", async () => {

@@ -18,6 +18,7 @@ export default function SearchPage() {
   const [error, setError] = useState("");
   const [enquiryProduct, setEnquiryProduct] = useState(null);
   const [compareIds, setCompareIds] = useState([]);
+  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
 
   const q = searchParams.get("q") || "";
   const category = searchParams.get("category") || "All";
@@ -80,14 +81,24 @@ export default function SearchPage() {
     );
   }
 
+  const activeFilters = [
+    q.trim() && { key: "q", label: `Search: "${q.trim()}"` },
+    category !== "All" && { key: "category", label: `Category: ${category}` },
+    brand !== "All" && { key: "brand", label: `Brand: ${brand}` },
+    minPrice && { key: "min_price", label: `Min: ₹${minPrice}` },
+    maxPrice && { key: "max_price", label: `Max: ₹${maxPrice}` },
+    minRating && { key: "min_rating", label: `${minRating}★+` },
+    platform && { key: "platform", label: `Platform: ${platform}` },
+  ].filter(Boolean);
+
   return (
     <div className="min-h-screen bg-slate-50">
       <Navbar showSearch={false} />
 
       <main className="mx-auto max-w-7xl px-5 py-10">
-        <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
+        <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
           <div>
-            <p className="text-xs font-bold uppercase tracking-wider text-brand">PricePilot Search</p>
+            <p className="section-eyebrow">PricePilot Search</p>
             <h1 className="mt-1 text-3xl font-bold text-slate-900">Find &amp; Filter Products</h1>
             <p className="mt-1 text-sm text-slate-500">
               {total} verified product{total === 1 ? "" : "s"} matched
@@ -95,15 +106,24 @@ export default function SearchPage() {
             </p>
           </div>
 
-          {compareIds.length > 0 && (
-            <Link to={`/compare?ids=${compareIds.join(",")}`} className="btn-primary">
-              Compare ({compareIds.length})
-            </Link>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setMobileFiltersOpen((v) => !v)}
+              className="btn-secondary lg:hidden"
+            >
+              {mobileFiltersOpen ? "Hide Filters" : `Filters${activeFilters.length ? ` (${activeFilters.length})` : ""}`}
+            </button>
+            {compareIds.length > 0 && (
+              <Link to={`/compare?ids=${compareIds.join(",")}`} className="btn-primary">
+                Compare ({compareIds.length})
+              </Link>
+            )}
+          </div>
         </div>
 
         {/* Platform Filter Pills */}
-        <div className="mb-6 flex flex-wrap items-center gap-2">
+        <div className="mb-5 flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() => updateParam("platform", "")}
@@ -134,9 +154,34 @@ export default function SearchPage() {
           })}
         </div>
 
+        {/* Active filter chips */}
+        {activeFilters.length > 0 && (
+          <div className="mb-6 flex flex-wrap items-center gap-2">
+            <span className="text-xs font-semibold text-slate-500">Active filters:</span>
+            {activeFilters.map((f) => (
+              <button
+                key={f.key}
+                type="button"
+                onClick={() => updateParam(f.key, "")}
+                className="inline-flex items-center gap-1.5 rounded-full bg-violet-50 px-3 py-1 text-xs font-semibold text-brand ring-1 ring-violet-200 transition hover:bg-violet-100"
+              >
+                <span>{f.label}</span>
+                <span aria-hidden="true">×</span>
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => setSearchParams({})}
+              className="text-xs font-semibold text-slate-500 underline hover:text-brand"
+            >
+              Clear all
+            </button>
+          </div>
+        )}
+
         <div className="grid gap-6 lg:grid-cols-4">
           {/* FILTER SIDEBAR */}
-          <aside className="card h-fit space-y-4">
+          <aside className={`card h-fit space-y-4 ${mobileFiltersOpen ? "block" : "hidden lg:block"}`}>
             <div>
               <label className="label">Search</label>
               <input
@@ -253,6 +298,15 @@ export default function SearchPage() {
               <div className="card py-14 text-center">
                 <h2 className="text-lg font-bold text-slate-800">No matching products</h2>
                 <p className="mt-1 text-sm text-slate-500">Adjust your filters or search query.</p>
+                {activeFilters.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchParams({})}
+                    className="btn-secondary mt-4"
+                  >
+                    Reset Filters
+                  </button>
+                )}
               </div>
             ) : (
               <>

@@ -68,6 +68,18 @@ def create_app(config_class=Config, mongo_client=None):
     # Optional scheduled price alert monitor
     start_price_alert_scheduler(app)
 
+    # Security response headers
+    @app.after_request
+    def add_security_headers(response):
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        response.headers.setdefault(
+            "Permissions-Policy",
+            "camera=(), microphone=(), geolocation=()",
+        )
+        return response
+
     # Root & health checks
     @app.route("/", methods=["GET"])
     def root_status():

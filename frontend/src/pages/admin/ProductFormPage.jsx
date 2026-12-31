@@ -29,13 +29,14 @@ function isValidHttpUrl(raw) {
   }
 }
 
-// Mirrors the backend rules so most mistakes are caught before upload. The server still validates everything.
-function validate(values, { isEdit, imageFile }) {
+function validate(values, allowedCategories, { isEdit, imageFile }) {
   const errors = {};
   const name = values.name.trim();
   if (name.length < 2 || name.length > 120) errors.name = "Name must be 2–120 characters.";
   if (values.description.length > 1000) errors.description = "Description must be at most 1000 characters.";
-  if (!CATEGORIES.includes(values.category)) errors.category = "Choose a category.";
+  if (!values.category || !allowedCategories.includes(values.category)) {
+    errors.category = "Choose a valid category.";
+  }
   const price = Number(values.price);
   if (values.price === "" || Number.isNaN(price) || price <= 0 || price > 10000000) {
     errors.price = "Enter a price between 0.01 and 1,00,00,000.";
@@ -71,6 +72,15 @@ function Field({ id, label, error, children }) {
   );
 }
 
+function specsObjectToRows(specsObj) {
+  if (!specsObj || typeof specsObj !== "object") return [];
+  return Object.entries(specsObj).map(([key, value], idx) => ({
+    id: `spec-${idx}-${key}`,
+    key: String(key),
+    value: String(value ?? ""),
+  }));
+}
+
 export default function ProductFormPage() {
   const { id } = useParams();
   const isEdit = Boolean(id);
@@ -78,6 +88,8 @@ export default function ProductFormPage() {
 
   const fileInputRef = useRef(null);
   const [values, setValues] = useState(EMPTY);
+  const [categoryOptions, setCategoryOptions] = useState(CATEGORIES);
+  const [specRows, setSpecRows] = useState([]);
   const [imageFile, setImageFile] = useState(null);
   const [currentImageUrl, setCurrentImageUrl] = useState("");
   const [loading, setLoading] = useState(isEdit);
@@ -87,6 +99,19 @@ export default function ProductFormPage() {
 
   const previewUrl = useMemo(() => (imageFile ? URL.createObjectURL(imageFile) : ""), [imageFile]);
   useEffect(() => () => previewUrl && URL.revokeObjectURL(previewUrl), [previewUrl]);
+
+  // Load dynamic categories including admin-created custom categories
+  useEffect(() => {
+    api
+      .get("/admin/categories")
+      .then((res) => {
+        const names = (res.data.categories || []).map((c) => c.name).filter(Boolean);
+        if (names.length) setCategoryOptions(names);
+      })
+      .catch(() => {
+        // Fallback silently to default CATEGORIES
+      });
+  }, []);
 
   useEffect(() => {
     if (!isEdit) return;
@@ -111,6 +136,10 @@ export default function ProductFormPage() {
           stock: String(p.stock),
           image_url: externalUrl,
         });
+        setSpecRows(specsObjectToRows(p.specs));
+        if (p.category) {
+          setCategoryOptions((prev) => (prev.includes(p.category) ? prev : [...prev, p.category]));
+        }
         setCurrentImageUrl(p.image_url || "");
       } catch (err) {
         if (!cancelled) setFormError(errorMessage(err, "Could not load this product."));
@@ -140,12 +169,31 @@ export default function ProductFormPage() {
     if (fileInputRef.current) fileInputRef.current.value = "";
   }
 
+  function addSpecRow() {
+    setSpecRows((prev) => [...prev, { id: `spec-${Date.now()}-${prev.length}`, key: "", value: "" }]);
+  }
+
+  function updateSpecRow(rowId, field, nextVal) {
+    setSpecRows((prev) => prev.map((r) => (r.id === rowId ? { ...r, [field]: nextVal } : r)));
+  }
+
+  function removeSpecRow(rowId) {
+    setSpecRows((prev) => prev.filter((r) => r.id !== rowId));
+  }
+
   async function handleSubmit(event) {
     event.preventDefault();
     setFormError("");
-    const errors = validate(values, { isEdit, imageFile });
+    const errors = validate(values, categoryOptions, { isEdit, imageFile });
     setFieldErrors(errors);
     if (Object.keys(errors).length) return;
+
+    const specsPayload = {};
+    for (const row of specRows) {
+      const k = row.key.trim();
+      const v = row.value.trim();
+      if (k) specsPayload[k] = v;
+    }
 
     const body = new FormData();
     body.append("name", values.name.trim());
@@ -157,6 +205,7 @@ export default function ProductFormPage() {
     if (values.mrp.trim()) body.append("mrp", values.mrp.trim());
     if (values.rating.trim()) body.append("rating", values.rating.trim());
     body.append("variants", values.variants.trim());
+    body.append("specs", JSON.stringify(specsPayload));
     body.append("is_trending", String(Boolean(values.is_trending)));
     body.append("stock", String(values.stock).trim());
     if (imageFile) {
@@ -194,7 +243,9 @@ export default function ProductFormPage() {
   return (
     <div className="mx-auto max-w-3xl space-y-6">
       <div>
-        <p className="text-sm text-slate-500"><Link to="/admin/products" className="text-brand hover:underline">Products</Link> / {isEdit ? "Edit" : "Add"}</p>
+        <p className="text-sm text-slate-500">
+          <Link to="/admin/products" className="text-brand hover:underline">Products</Link> / {isEdit ? "Edit" : "Add"}
+        </p>
         <h1 className="mt-1 text-2xl font-bold text-slate-900">{isEdit ? "Edit product" : "Add product"}</h1>
       </div>
 
@@ -217,8 +268,11 @@ export default function ProductFormPage() {
           <Field id="category" label="Category" error={fieldErrors.category}>
             <select id="category" name="category" className="input" value={values.category} onChange={updateField} disabled={submitting}>
               <option value="">Select a category</option>
-              {CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
+              {categoryOptions.map((c) => <option key={c} value={c}>{c}</option>)}
             </select>
+            <p className="mt-1 text-[11px] text-slate-400">
+              Need a new category? <Link to="/admin/categories" className="font-semibold text-brand hover:underline">Manage categories</Link>
+            </p>
           </Field>
 
           <Field id="price" label="Price (₹)" error={fieldErrors.price}>
@@ -251,6 +305,68 @@ export default function ProductFormPage() {
             </Field>
           </div>
 
+          {/* Structured Specifications Editor */}
+          <div className="sm:col-span-2 space-y-3 rounded-2xl border border-slate-200 bg-slate-50/70 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="text-xs font-bold uppercase tracking-wide text-slate-700">
+                  Product Specifications
+                </p>
+                <p className="text-[11px] text-slate-500">
+                  Structured key-value specs displayed on product detail &amp; comparison tables.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={addSpecRow}
+                disabled={submitting}
+                className="btn-secondary px-3 py-1.5 text-xs"
+              >
+                + Add Spec
+              </button>
+            </div>
+
+            {specRows.length === 0 ? (
+              <p className="text-xs text-slate-400">
+                No specifications added yet. Click &quot;+ Add Spec&quot; to add attributes like Battery, Bluetooth, or RAM.
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {specRows.map((row) => (
+                  <div key={row.id} className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_1fr_auto]">
+                    <input
+                      type="text"
+                      placeholder="Spec name (e.g. Battery)"
+                      aria-label="Specification name"
+                      className="input py-2 text-xs"
+                      value={row.key}
+                      onChange={(e) => updateSpecRow(row.id, "key", e.target.value)}
+                      disabled={submitting}
+                    />
+                    <input
+                      type="text"
+                      placeholder="Value (e.g. 30h)"
+                      aria-label="Specification value"
+                      className="input py-2 text-xs"
+                      value={row.value}
+                      onChange={(e) => updateSpecRow(row.id, "value", e.target.value)}
+                      disabled={submitting}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => removeSpecRow(row.id)}
+                      disabled={submitting}
+                      className="rounded-xl border border-red-200 bg-white px-3 py-2 text-xs font-semibold text-red-600 hover:bg-red-50"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+            {fieldErrors.specs && <p className="text-xs text-red-600">{fieldErrors.specs}</p>}
+          </div>
+
           <div className="sm:col-span-2">
             <label className="flex items-center gap-2 text-sm font-medium text-slate-700">
               <input
@@ -258,6 +374,7 @@ export default function ProductFormPage() {
                 checked={Boolean(values.is_trending)}
                 onChange={(e) => setValues((v) => ({ ...v, is_trending: e.target.checked }))}
                 disabled={submitting}
+                className="h-4 w-4 rounded border-slate-300 text-brand focus:ring-brand"
               />
               Feature in Trending Deals
             </label>

@@ -8,6 +8,7 @@ from flask import Blueprint, current_app, g, jsonify, request
 from werkzeug.security import check_password_hash
 
 from .db import get_db
+from .security import rate_limit
 
 bp = Blueprint("auth", __name__, url_prefix="/api/admin")
 
@@ -89,6 +90,10 @@ def user_required(view):
             user_doc = get_db().users.find_one({"user_id": claims.get("user_id")})
             if not user_doc or user_doc.get("status", "active") != "active":
                 return _error("Account is inactive or unavailable.", 401)
+            reset_after = user_doc.get("password_reset_at_ts")
+            token_iat = claims.get("iat")
+            if reset_after is not None and (token_iat is None or float(token_iat) < float(reset_after)):
+                return _error("Session expired due to password reset. Please log in again.", 401)
             g.current_user = user_doc
 
         g.user_claims = claims
@@ -125,6 +130,7 @@ def admin_required(view):
 
 
 @bp.route("/login", methods=["POST"])
+@rate_limit("admin-login", limit=10, window_seconds=60)
 def login():
     data = request.get_json(silent=True) or {}
     username = str(data.get("username", "")).strip()

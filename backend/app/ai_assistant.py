@@ -14,7 +14,6 @@ from .ai_modules import (
 )
 from .comparison import (
     batch_get_product_offers_with_sync,
-    fetch_offers_by_product_ids,
     get_price_history_summary,
     summarize_offers,
 )
@@ -27,7 +26,190 @@ from .validation import is_valid_object_id
 bp = Blueprint("ai_assistant", __name__)
 
 
+def _normalize_variant_key(value):
+    return str(value or "Standard").strip().casefold() or "standard"
+
+
+def _format_offer_price_detail(offer):
+    total = offer.get("total_price")
+    if total is None:
+        return "Price unavailable"
+    price = offer.get("price")
+    delivery = float(offer.get("delivery_charge") or 0.0)
+    if price is not None and delivery > 0:
+        return f"₹{total:,.2f} (₹{price:,.2f} + ₹{delivery:,.2f} delivery)"
+    return f"₹{total:,.2f}"
+
+
+def _serialize_compact_offer(offer):
+    return {
+        "merchant_slug": offer.get("merchant_slug"),
+        "merchant_name": offer.get("merchant_name"),
+        "variant_key": offer.get("variant_key") or "Standard",
+        "price": offer.get("price"),
+        "delivery_charge": offer.get("delivery_charge"),
+        "total_price": offer.get("total_price"),
+        "availability": offer.get("availability"),
+        "price_status": offer.get("price_status"),
+        "source_label": offer.get("source_label"),
+        "is_demo": bool(offer.get("is_demo", False)),
+        "is_verified": bool(offer.get("is_verified", False)),
+        "exact_match": bool(offer.get("exact_match", False)),
+        "match_confidence": offer.get("match_confidence"),
+        "match_conflicts": list(offer.get("match_conflicts") or []),
+        "match_label": offer.get("match_label"),
+        "product_url": offer.get("product_url") or None,
+        "url_label": offer.get("url_label"),
+        "is_search_url": bool(offer.get("is_search_url", False)),
+        "last_updated": offer.get("last_updated"),
+    }
+
+
+def _build_marketplace_comparison_context(summary):
+    """Build complete, consistent marketplace offer comparison data from summarize_offers()."""
+    raw_offers = list(summary.get("offers") or [])
+    raw_coverage = list(summary.get("marketplace_coverage") or [])
+
+    marketplace_offers = [_serialize_compact_offer(o) for o in raw_offers]
+    marketplace_coverage = []
+    for entry in raw_coverage:
+        status = entry.get("status") or "no_exact_match"
+        offer = entry.get("offer")
+        if offer and status in ("verified", "demo_estimate", "expired"):
+            compact = _serialize_compact_offer(offer)
+            status_label = entry.get("status_label") or compact["source_label"]
+            marketplace_coverage.append({
+                "merchant_slug": entry.get("merchant_slug"),
+                "merchant_name": entry.get("merchant_name"),
+                "status": status,
+                "status_label": status_label,
+                "matched": True,
+                **compact,
+            })
+        elif status == "price_unavailable":
+            marketplace_coverage.append({
+                "merchant_slug": entry.get("merchant_slug"),
+                "merchant_name": entry.get("merchant_name"),
+                "status": "price_unavailable",
+                "status_label": "Price unavailable",
+                "matched": False,
+                "price": None,
+                "delivery_charge": None,
+                "total_price": None,
+                "availability": "Price unavailable",
+                "is_demo": False,
+                "is_verified": False,
+                "product_url": (offer.get("product_url") or None) if offer else None,
+                "url_label": offer.get("url_label") if offer else None,
+                "is_search_url": bool(offer.get("is_search_url", False)) if offer else False,
+                "last_updated": offer.get("last_updated") if offer else None,
+            })
+        else:
+            marketplace_coverage.append({
+                "merchant_slug": entry.get("merchant_slug"),
+                "merchant_name": entry.get("merchant_name"),
+                "status": "no_exact_match",
+                "status_label": "No exact match found",
+                "matched": False,
+                "price": None,
+                "delivery_charge": None,
+                "total_price": None,
+                "availability": None,
+                "is_demo": False,
+                "is_verified": False,
+                "product_url": None,
+                "url_label": None,
+                "is_search_url": False,
+                "last_updated": None,
+            })
+
+    verified_in_stock = sorted(
+        [
+            o for o in marketplace_offers
+            if o["price_status"] == "verified"
+            and o["exact_match"]
+            and o["total_price"] is not None
+            and str(o.get("availability") or "").lower() == "in stock"
+        ],
+        key=lambda o: o["total_price"],
+    )
+    demo_in_stock = sorted(
+        [
+            o for o in marketplace_offers
+            if o["price_status"] == "demo_estimate"
+            and o.get("match_confidence") != "mismatch"
+            and not o.get("match_conflicts")
+            and o["total_price"] is not None
+            and str(o.get("availability") or "").lower() == "in stock"
+        ],
+        key=lambda o: o["total_price"],
+    )
+
+    lowest_verified = verified_in_stock[0] if verified_in_stock else None
+    highest_verified = None
+    verified_diff = None
+    if lowest_verified:
+        same_var_verified = [
+            o for o in verified_in_stock
+            if _normalize_variant_key(o["variant_key"]) == _normalize_variant_key(lowest_verified["variant_key"])
+        ]
+        if len(same_var_verified) >= 2:
+            highest_verified = same_var_verified[-1]
+            verified_diff = round(highest_verified["total_price"] - lowest_verified["total_price"], 2)
+
+    lowest_estimated = demo_in_stock[0] if demo_in_stock else None
+    highest_estimated = None
+    estimated_diff = None
+    if lowest_estimated:
+        same_var_demo = [
+            o for o in demo_in_stock
+            if _normalize_variant_key(o["variant_key"]) == _normalize_variant_key(lowest_estimated["variant_key"])
+        ]
+        if len(same_var_demo) >= 2:
+            highest_estimated = same_var_demo[-1]
+            estimated_diff = round(highest_estimated["total_price"] - lowest_estimated["total_price"], 2)
+
+    return {
+        "marketplace_offers": marketplace_offers,
+        "marketplace_coverage": marketplace_coverage,
+        "lowest_verified_offer": lowest_verified,
+        "highest_verified_offer": highest_verified,
+        "verified_price_difference": verified_diff,
+        "lowest_estimated_offer": lowest_estimated,
+        "highest_estimated_offer": highest_estimated,
+        "estimated_price_difference": estimated_diff,
+        "verified_savings": float(summary.get("verified_savings") or 0.0),
+        "savings_basis": summary.get("savings_basis") or "none",
+        "data_status": summary.get("data_status") or "unavailable",
+        "missing_marketplaces": [
+            c["merchant_name"] for c in marketplace_coverage if c["status"] == "no_exact_match"
+        ],
+    }
+
+
+def _coverage_sort_key(entry):
+    status = entry.get("status")
+    in_stock = str(entry.get("availability") or "").lower() == "in stock"
+    total = entry.get("total_price")
+    if status == "verified" and in_stock:
+        tier = 0
+    elif status == "demo_estimate" and in_stock:
+        tier = 1
+    elif status == "verified":
+        tier = 2
+    elif status == "demo_estimate":
+        tier = 3
+    elif status == "expired":
+        tier = 4
+    elif status == "price_unavailable":
+        tier = 5
+    else:
+        tier = 6
+    return (tier, total if total is not None else float("inf"), str(entry.get("merchant_name") or ""))
+
+
 def _serialize_ai_product(product, offer_summary=None):
+    comparison_ctx = _build_marketplace_comparison_context(offer_summary) if offer_summary else None
     return {
         "id": str(product["_id"]),
         "name": product.get("name", ""),
@@ -90,6 +272,12 @@ def _serialize_ai_product(product, offer_summary=None):
             if offer_summary
             else False
         ),
+        "marketplace_offers": comparison_ctx["marketplace_offers"] if comparison_ctx else [],
+        "marketplace_coverage": comparison_ctx["marketplace_coverage"] if comparison_ctx else [],
+        "verified_savings": comparison_ctx["verified_savings"] if comparison_ctx else 0.0,
+        "verified_price_difference": comparison_ctx["verified_price_difference"] if comparison_ctx else None,
+        "estimated_price_difference": comparison_ctx["estimated_price_difference"] if comparison_ctx else None,
+        "missing_marketplaces": comparison_ctx["missing_marketplaces"] if comparison_ctx else [],
         "image_url": resolve_image_url(product),
         "availability": "In stock" if product.get("stock", 0) > 0 else "Out of stock",
     }
@@ -118,15 +306,96 @@ def _fallback_chat_reply(message, products_with_offers):
             continue
         raw = entry["raw"]
         summary = entry["summary"]
-        best = summary.get("best_verified_deal")
-        if best and best.get("total_price") is not None:
-            status_tag = "Demo Estimate" if best.get("is_demo") else best.get("source_label", "Verified")
-            merchant_note = f" (₹{best['total_price']:,.2f} at {best['merchant_name']} — {status_tag})"
-        else:
-            merchant_note = " (verified live price unavailable)"
-        lines.append(
-            f"• {raw['name']} — ₹{float(raw['price']):,.2f}{merchant_note} [{'In stock' if raw.get('stock', 0) > 0 else 'Out of stock'}]"
-        )
+        comparison = entry.get("comparison") or _build_marketplace_comparison_context(summary)
+        availability = "In stock" if raw.get("stock", 0) > 0 else "Out of stock"
+        lines.append(f"• {raw['name']} — Catalog price: ₹{float(raw['price']):,.2f} [{availability}]")
+
+        represented = set()
+        for cov in sorted(comparison["marketplace_coverage"], key=_coverage_sort_key):
+            name = cov["merchant_name"]
+            status = cov["status"]
+            if cov.get("matched") and cov.get("total_price") is not None:
+                represented.add((cov["merchant_slug"], _normalize_variant_key(cov.get("variant_key"))))
+                if status == "demo_estimate":
+                    status_tag = "Demo Estimate"
+                elif status == "expired":
+                    status_tag = "Expired Price"
+                else:
+                    status_tag = cov.get("source_label") or "Verified Offer"
+                avail_note = ""
+                if str(cov.get("availability") or "").lower() == "out of stock":
+                    avail_note = ", Out of stock"
+                lines.append(f"  - {name}: {_format_offer_price_detail(cov)} ({status_tag}{avail_note})")
+            elif status == "price_unavailable":
+                lines.append(f"  - {name}: Price unavailable")
+            else:
+                lines.append(f"  - {name}: No exact match found")
+
+        for extra in comparison["marketplace_offers"]:
+            key = (extra["merchant_slug"], _normalize_variant_key(extra.get("variant_key")))
+            if key in represented:
+                continue
+            represented.add(key)
+            if extra["total_price"] is None:
+                lines.append(f"  - {extra['merchant_name']} ({extra['variant_key']}): Price unavailable")
+                continue
+            status_tag = (
+                "Demo Estimate"
+                if extra["price_status"] == "demo_estimate"
+                else ("Expired Price" if extra["price_status"] == "expired" else extra.get("source_label") or "Verified Offer")
+            )
+            avail_note = ", Out of stock" if str(extra.get("availability") or "").lower() == "out of stock" else ""
+            lines.append(
+                f"  - {extra['merchant_name']} ({extra['variant_key']}): {_format_offer_price_detail(extra)} ({status_tag}{avail_note})"
+            )
+
+        lowest_ver = comparison["lowest_verified_offer"]
+        highest_ver = comparison["highest_verified_offer"]
+        ver_diff = comparison["verified_price_difference"]
+        lowest_est = comparison["lowest_estimated_offer"]
+        highest_est = comparison["highest_estimated_offer"]
+        est_diff = comparison["estimated_price_difference"]
+
+        if lowest_ver:
+            if highest_ver and ver_diff is not None:
+                if ver_diff > 0:
+                    lines.append(
+                        f"  - Lowest verified price: {lowest_ver['merchant_name']} at ₹{lowest_ver['total_price']:,.2f} "
+                        f"(₹{ver_diff:,.2f} lower than {highest_ver['merchant_name']} at ₹{highest_ver['total_price']:,.2f}, verified offers)."
+                    )
+                else:
+                    lines.append(
+                        f"  - Lowest verified price: {lowest_ver['merchant_name']} and {highest_ver['merchant_name']} "
+                        f"tied at ₹{lowest_ver['total_price']:,.2f} (verified offers)."
+                    )
+            else:
+                lines.append(
+                    f"  - Lowest verified price: {lowest_ver['merchant_name']} at ₹{lowest_ver['total_price']:,.2f} ({lowest_ver['source_label']})."
+                )
+
+        if lowest_est:
+            if highest_est and est_diff is not None:
+                if est_diff > 0:
+                    lines.append(
+                        f"  - Lowest estimated price: {lowest_est['merchant_name']} at ₹{lowest_est['total_price']:,.2f} (Demo Estimate) — "
+                        f"₹{est_diff:,.2f} lower than {highest_est['merchant_name']} at ₹{highest_est['total_price']:,.2f} (Demo Estimate). "
+                        f"Demo estimates are not official or verified live prices."
+                    )
+                else:
+                    lines.append(
+                        f"  - Lowest estimated price: {lowest_est['merchant_name']} and {highest_est['merchant_name']} "
+                        f"tied at ₹{lowest_est['total_price']:,.2f} (Demo Estimate). "
+                        f"Demo estimates are not official or verified live prices."
+                    )
+            else:
+                lines.append(
+                    f"  - Lowest estimated price: {lowest_est['merchant_name']} at ₹{lowest_est['total_price']:,.2f} "
+                    f"(Demo Estimate; not an official or verified live price)."
+                )
+
+        if not lowest_ver and not lowest_est:
+            lines.append("  - Verified live price unavailable; no active exact-match offer found.")
+
         recommended.append(_serialize_ai_product(raw, summary))
 
     return "\n".join(lines), recommended
@@ -214,6 +483,9 @@ def chat():
                 "name": 1,
                 "brand": 1,
                 "model_number": 1,
+                "sku": 1,
+                "size": 1,
+                "color": 1,
                 "description": 1,
                 "category": 1,
                 "price": 1,
@@ -230,16 +502,13 @@ def chat():
         ).limit(100)
     )
 
-    offers_by_product = fetch_offers_by_product_ids(db, [str(p["_id"]) for p in products])
+    offers_by_product = batch_get_product_offers_with_sync(db, products, current_app.config)
     products_with_offers = []
     product_details = []
     for product in products:
         offers = offers_by_product.get(str(product["_id"]), [])
-        summary = summarize_offers(product, offers) if offers else {
-            "lowest_total_price": float(product.get("price", 0)),
-            "best_verified_deal": None,
-            "offers": [],
-        }
+        summary = summarize_offers(product, offers)
+        comparison = _build_marketplace_comparison_context(summary)
         serialized_catalog = {
             "id": str(product["_id"]),
             "name": product.get("name", ""),
@@ -252,26 +521,46 @@ def chat():
             "rating": product.get("rating"),
             "is_trending": bool(product.get("is_trending", False)),
         }
-        products_with_offers.append({"raw": product, "summary": summary, "catalog": serialized_catalog})
+        products_with_offers.append({
+            "raw": product,
+            "summary": summary,
+            "comparison": comparison,
+            "catalog": serialized_catalog,
+        })
 
         best = summary.get("best_verified_deal")
-        cheapest_verified = summary.get("cheapest_verified_offer")
+        lowest_ver = comparison["lowest_verified_offer"]
+        lowest_est = comparison["lowest_estimated_offer"]
         product_details.append({
             "name": product.get("name", ""),
             "brand": product.get("brand", ""),
             "model_number": product.get("model_number", ""),
             "description": product.get("description", ""),
             "category": product.get("category", ""),
-            "catalog_price": product.get("price", 0),
-            "cheapest_verified_price": cheapest_verified["total_price"] if cheapest_verified else None,
-            "cheapest_verified_merchant": cheapest_verified["merchant_name"] if cheapest_verified else None,
-            "lowest_offer_price": summary["lowest_total_price"],
+            "catalog_price": float(product.get("price", 0)),
+            "mrp": product.get("mrp"),
+            "data_status": comparison["data_status"],
+            "cheapest_verified_price": lowest_ver["total_price"] if lowest_ver else None,
+            "cheapest_verified_merchant": lowest_ver["merchant_name"] if lowest_ver else None,
+            "highest_verified_price": comparison["highest_verified_offer"]["total_price"] if comparison["highest_verified_offer"] else None,
+            "verified_price_difference": comparison["verified_price_difference"],
+            "verified_savings": comparison["verified_savings"],
+            "savings_basis": comparison["savings_basis"],
+            "lowest_estimated_price": lowest_est["total_price"] if lowest_est else None,
+            "lowest_estimated_merchant": lowest_est["merchant_name"] if lowest_est else None,
+            "highest_estimated_price": comparison["highest_estimated_offer"]["total_price"] if comparison["highest_estimated_offer"] else None,
+            "highest_estimated_merchant": comparison["highest_estimated_offer"]["merchant_name"] if comparison["highest_estimated_offer"] else None,
+            "estimated_price_difference": comparison["estimated_price_difference"],
+            "lowest_offer_price": summary["lowest_total_price"] if not summary.get("price_unavailable") else None,
             "best_merchant": best["merchant_name"] if best else None,
             "offers_is_demo": bool(best and best.get("is_demo")),
             "price_status": best.get("price_status") if best else "unavailable",
-            "match_label": best.get("match_label") if best else "No exact match found.",
+            "match_label": best.get("match_label") if best else "No exact match found",
             "last_updated": best.get("last_updated") if best else None,
             "url_label": best.get("url_label") if best else None,
+            "marketplace_coverage": comparison["marketplace_coverage"],
+            "marketplace_offers": comparison["marketplace_offers"],
+            "missing_marketplaces": comparison["missing_marketplaces"],
             "specs": product.get("specs", {}),
             "availability": "In stock" if product.get("stock", 0) > 0 else "Out of stock",
         })
@@ -296,15 +585,19 @@ Help customers:
 - Guide users to view product details, compare offers, or send a product enquiry.
 
 IMPORTANT RULES:
-1. Use ONLY the supplied product, specification, and offer information.
-2. NEVER invent products, live prices, discounts, product URLs, specifications, or reviews.
-3. Always show prices in Indian Rupees (₹).
+1. Use ONLY the supplied product, specification, `marketplace_coverage`, and `marketplace_offers` information.
+2. NEVER invent products, live prices, discounts, product URLs, availability, specifications, or reviews.
+3. Always show prices in Indian Rupees (₹), preserving exact decimal amounts (e.g., ₹872.03, ₹913.38, ₹41.35).
 4. Never reveal exact stock quantities.
-5. Clearly distinguish verified prices (`price_status == "verified"`) from simulated estimates (`offers_is_demo == true` or `price_status == "demo_estimate"`). NEVER describe a demo estimate as a verified live price.
-6. If `price_status` is `"unavailable"` or `"expired"`, or `cheapest_verified_price` is null, state honestly that a verified live price is currently unavailable or expired.
-7. Never claim unsupported specifications that are not present in `specs` or `description`.
-8. If `url_label` starts with "Search on", clarify it is a marketplace search link, not an exact product page.
-9. Be concise, structured, and helpful.
+5. When comparing a product across marketplaces, include EVERY marketplace in `marketplace_coverage` and every matching offer in `marketplace_offers` — INCLUDING Demo Estimate offers. NEVER say a marketplace has "no offer listed" if it appears with a price in `marketplace_coverage` or `marketplace_offers`.
+6. For EVERY marketplace with `status == "no_exact_match"` (listed in `missing_marketplaces`), state explicitly: "No exact match found".
+7. Clearly distinguish verified prices (`price_status == "verified"`) from simulated estimates (`price_status == "demo_estimate"` / `is_demo == true`). ALWAYS label demo estimates as "Demo Estimate", and NEVER describe a Demo Estimate as an official, live, or verified price.
+8. When comparing comparable Demo Estimate offers, report `lowest_estimated_merchant` / `lowest_estimated_price` as the lowest estimated price and use `estimated_price_difference` for the difference between the lowest and highest estimated prices. Do NOT call that difference "verified savings".
+9. When comparing comparable Verified offers, report `cheapest_verified_merchant` / `cheapest_verified_price` as the lowest verified price and use `verified_price_difference` / `verified_savings` for savings. Never calculate savings by mixing a Demo Estimate with a Verified offer.
+10. If `status` is `"price_unavailable"` or `"expired"`, state honestly "Price unavailable" or "Expired Price" without inventing a price.
+11. If `url_label` starts with "Search on", clarify it is a marketplace search link, not an exact product page.
+12. Never claim unsupported specifications that are not present in `specs` or `description`.
+13. Be concise, structured, and helpful.
 
 AVAILABLE PRODUCTS:
 {json.dumps(product_details, ensure_ascii=False)}

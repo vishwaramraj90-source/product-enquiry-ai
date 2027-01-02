@@ -10,6 +10,14 @@ import ProductCard from "../components/ProductCard";
 import { api, errorMessage, formatPrice } from "../lib/api";
 import robot from "../assets/robot-assistant.jpeg";
 
+function isDemoDeal(deal) {
+  return Boolean(
+    deal?.best_deal_is_demo ||
+      deal?.best_verified_deal?.is_demo ||
+      deal?.best_deal_label === "Demo Estimate"
+  );
+}
+
 export default function Home() {
   const navigate = useNavigate();
   const { isUserAuthenticated } = useAuth();
@@ -408,29 +416,34 @@ export default function Home() {
                   </Link>
                 </div>
                 <div className="space-y-3">
-                  {trendingDeals.map((d) => (
-                    <Link
-                      key={d.id}
-                      to={`/products/${d.id}`}
-                      className="flex items-center justify-between gap-3 rounded-xl border border-slate-100 bg-slate-50/60 p-3 transition hover:border-brand/30 hover:bg-violet-50/50"
-                    >
-                      <div className="min-w-0 space-y-1">
-                        <p className="truncate text-sm font-bold text-slate-900">{d.name}</p>
-                        {d.best_merchant ? (
+                  {trendingDeals.map((d) => {
+                    const isDemo = isDemoDeal(d);
+                    return (
+                      <Link
+                        key={d.id}
+                        to={`/products/${d.id}`}
+                        className="flex items-center justify-between gap-3 rounded-xl border border-slate-100 bg-slate-50/60 p-3 transition hover:border-brand/30 hover:bg-violet-50/50"
+                      >
+                        <div className="min-w-0 space-y-1">
+                          <p className="truncate text-sm font-bold text-slate-900">{d.name}</p>
                           <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
-                            <PlatformLogo slug={d.best_merchant_slug} name={d.best_merchant} size="xs" showName={false} />
-                            <span>Best on {d.best_merchant}</span>
-                            {d.best_deal_is_demo && <span className="badge-demo">Demo Estimate</span>}
+                            {d.best_merchant ? (
+                              <>
+                                <PlatformLogo slug={d.best_merchant_slug} name={d.best_merchant} size="xs" showName={false} />
+                                <span>{isDemo ? `Lowest est. on ${d.best_merchant}` : `Best on ${d.best_merchant}`}</span>
+                              </>
+                            ) : (
+                              <span>{d.category}</span>
+                            )}
+                            {isDemo && <span className="badge-demo">Demo Estimate</span>}
                           </div>
-                        ) : (
-                          <p className="text-xs text-slate-500">{d.category}</p>
-                        )}
-                      </div>
-                      <span className="shrink-0 font-extrabold text-brand">
-                        {formatPrice(d.lowest_total_price || d.price)}
-                      </span>
-                    </Link>
-                  ))}
+                        </div>
+                        <span className="shrink-0 font-extrabold text-brand">
+                          {formatPrice(d.lowest_total_price || d.price)}
+                        </span>
+                      </Link>
+                    );
+                  })}
                 </div>
               </div>
             )}
@@ -439,39 +452,42 @@ export default function Home() {
               <div className="card border border-emerald-100">
                 <div className="mb-4 flex items-center justify-between">
                   <div>
-                    <p className="text-xs font-bold uppercase tracking-[0.14em] text-emerald-700">Verified Savings</p>
-                    <h2 className="text-xl font-bold text-slate-900">Today&apos;s Best Prices</h2>
+                    <p className="text-xs font-bold uppercase tracking-[0.14em] text-emerald-700">Lowest Listed Estimates</p>
+                    <h2 className="text-xl font-bold text-slate-900">Marketplace Price Estimates</h2>
                   </div>
                   <Link to="/deals" className="text-xs font-semibold text-brand hover:underline">
                     View all →
                   </Link>
                 </div>
                 <div className="space-y-3">
-                  {bestDeals.map((d) => (
-                    <Link
-                      key={d.id}
-                      to={`/products/${d.id}`}
-                      className="flex items-center justify-between gap-3 rounded-xl border border-slate-100 bg-slate-50/60 p-3 transition hover:border-emerald-300 hover:bg-emerald-50/50"
-                    >
-                      <div className="min-w-0 space-y-1">
-                        <p className="truncate text-sm font-bold text-slate-900">{d.name}</p>
-                        <div className="flex flex-wrap items-center gap-1.5 text-xs text-emerald-700">
-                          {d.best_merchant && (
-                            <PlatformLogo slug={d.best_merchant_slug} name={d.best_merchant} size="xs" showName={false} />
-                          )}
-                          <span>
-                            {d.verified_savings > 0
-                              ? `Save up to ${formatPrice(d.verified_savings)}`
-                              : d.best_merchant || d.category}
-                          </span>
-                          {d.best_deal_is_demo && <span className="badge-demo">Demo Estimate</span>}
+                  {bestDeals.map((d) => {
+                    const isDemo = isDemoDeal(d);
+                    return (
+                      <Link
+                        key={d.id}
+                        to={`/products/${d.id}`}
+                        className="flex items-center justify-between gap-3 rounded-xl border border-slate-100 bg-slate-50/60 p-3 transition hover:border-emerald-300 hover:bg-emerald-50/50"
+                      >
+                        <div className="min-w-0 space-y-1">
+                          <p className="truncate text-sm font-bold text-slate-900">{d.name}</p>
+                          <div className="flex flex-wrap items-center gap-1.5 text-xs text-emerald-700">
+                            {d.best_merchant && (
+                              <PlatformLogo slug={d.best_merchant_slug} name={d.best_merchant} size="xs" showName={false} />
+                            )}
+                            <span>
+                              {!isDemo && d.verified_savings > 0
+                                ? `Save up to ${formatPrice(d.verified_savings)}`
+                                : d.best_merchant || d.category}
+                            </span>
+                            {isDemo && <span className="badge-demo">Demo Estimate</span>}
+                          </div>
                         </div>
-                      </div>
-                      <span className="shrink-0 font-extrabold text-slate-900">
-                        {formatPrice(d.lowest_total_price || d.price)}
-                      </span>
-                    </Link>
-                  ))}
+                        <span className="shrink-0 font-extrabold text-slate-900">
+                          {formatPrice(d.lowest_total_price || d.price)}
+                        </span>
+                      </Link>
+                    );
+                  })}
                 </div>
               </div>
             )}

@@ -233,4 +233,86 @@ describe("Customer Homepage", () => {
     expect(api.post).not.toHaveBeenCalled();
     expect(screen.getByText("Enter your name (1–100 characters).")).toBeInTheDocument();
   });
+
+  it("renders Lowest Listed Estimates and Marketplace Price Estimates with Demo Estimate badges and never labels demo offers as verified savings", async () => {
+    api.get.mockImplementation((url, config) => {
+      if (url === "/products") return Promise.resolve({ data: { products } });
+      if (url === "/deals" && config?.params?.type === "trending") {
+        return Promise.resolve({
+          data: {
+            deals: [
+              {
+                id: "deal-t1",
+                name: "Trending Demo Mouse",
+                category: "Accessories",
+                price: 899,
+                lowest_total_price: 872.03,
+                best_merchant: "Flipkart",
+                best_merchant_slug: "flipkart",
+                best_deal_is_demo: true,
+                best_deal_label: "Demo Estimate",
+              },
+              {
+                id: "deal-t2",
+                name: "Trending Demo Without Merchant",
+                category: "Accessories",
+                price: 999,
+                lowest_total_price: 950,
+                best_deal_is_demo: true,
+              },
+            ],
+          },
+        });
+      }
+      if (url === "/deals" && config?.params?.type === "best") {
+        return Promise.resolve({
+          data: {
+            deals: [
+              {
+                id: "deal-b1",
+                name: "Wireless Mouse Demo",
+                category: "Accessories",
+                price: 899,
+                lowest_total_price: 872.03,
+                best_merchant: "Flipkart",
+                best_merchant_slug: "flipkart",
+                best_deal_is_demo: true,
+                best_deal_label: "Demo Estimate",
+                // Even if a payload carries verified_savings, demo cards must never show "Save up to"
+                verified_savings: 41.35,
+              },
+              {
+                id: "deal-b2",
+                name: "Verified Headphones",
+                category: "Electronics",
+                price: 2499,
+                lowest_total_price: 2249,
+                best_merchant: "Amazon",
+                best_merchant_slug: "amazon",
+                best_deal_is_demo: false,
+                verified_savings: 250,
+              },
+            ],
+          },
+        });
+      }
+      return Promise.resolve({ data: {} });
+    });
+
+    renderHome();
+
+    expect(await screen.findByText("Lowest Listed Estimates")).toBeInTheDocument();
+    expect(screen.getByText("Marketplace Price Estimates")).toBeInTheDocument();
+    expect(screen.queryByText("Verified Savings")).not.toBeInTheDocument();
+    expect(screen.queryByText("Today's Best Prices")).not.toBeInTheDocument();
+
+    // All 3 demo estimate cards display the Demo Estimate badge
+    expect(screen.getAllByText("Demo Estimate")).toHaveLength(3);
+    // Trending demo card clarifies estimate rather than claiming "Best on"
+    expect(screen.getByText("Lowest est. on Flipkart")).toBeInTheDocument();
+    // Demo card never shows verified "Save up to" wording
+    expect(screen.queryByText("Save up to ₹41.35")).not.toBeInTheDocument();
+    // Genuine verified card still displays verified savings
+    expect(screen.getByText("Save up to ₹250")).toBeInTheDocument();
+  });
 });

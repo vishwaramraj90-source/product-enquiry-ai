@@ -1,13 +1,48 @@
-export function formatUpdatedAt(isoString) {
-  if (!isoString) return "";
+function parseValidPastDate(isoString, now = Date.now()) {
+  if (!isoString) return null;
   const date = new Date(isoString);
-  if (Number.isNaN(date.getTime())) return "";
+  const ts = date.getTime();
+  if (Number.isNaN(ts) || ts > now) return null;
+  return date;
+}
+
+export function isTimestampStale(isoString, maxAgeHours = 24, now = Date.now()) {
+  const date = parseValidPastDate(isoString, now);
+  if (!date) return false;
+  const ageMs = now - date.getTime();
+  return ageMs > Math.max(1, Number(maxAgeHours) || 24) * 3600 * 1000;
+}
+
+export function formatUpdatedAt(isoString, now = Date.now()) {
+  const date = parseValidPastDate(isoString, now);
+  if (!date) return "";
+  const includeYear = date.getFullYear() !== new Date(now).getFullYear();
   return date.toLocaleString("en-IN", {
     day: "numeric",
     month: "short",
+    ...(includeYear ? { year: "numeric" } : {}),
     hour: "2-digit",
     minute: "2-digit",
   });
+}
+
+export function getTimestampLabel(
+  isoString,
+  { isDemo = false, isExpired = false, isUnavailable = false, maxAgeHours = 24, now = Date.now() } = {}
+) {
+  if (!isoString || isUnavailable) return "";
+  const formatted = formatUpdatedAt(isoString, now);
+  if (!formatted) return "";
+  const stale = isTimestampStale(isoString, maxAgeHours, now);
+  if (isDemo) {
+    return stale
+      ? `Estimate saved ${formatted} (outdated)`
+      : `Estimate saved ${formatted}`;
+  }
+  if (isExpired || stale) {
+    return `Last checked ${formatted} (stale)`;
+  }
+  return `Updated ${formatted}`;
 }
 
 export function getOfferUrlLabel(offer, fallbackName = "Store") {

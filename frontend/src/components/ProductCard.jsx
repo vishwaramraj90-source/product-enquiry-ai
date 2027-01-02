@@ -1,6 +1,6 @@
 import { Link } from "react-router-dom";
 import { formatPrice } from "../lib/api";
-import { formatUpdatedAt, getOfferUrlLabel } from "../lib/offerMeta";
+import { getOfferUrlLabel, getTimestampLabel, isTimestampStale } from "../lib/offerMeta";
 import PlatformLogo from "./PlatformLogo";
 import ProductImage from "./ProductImage";
 
@@ -26,9 +26,11 @@ export default function ProductCard({
   const displayMerchantName = platformOffer
     ? platformOffer.merchant_name
     : product.best_merchant;
-  const isDemoOffer = platformOffer
-    ? platformOffer.is_demo
-    : product.best_deal_is_demo;
+  const isDemoOffer = Boolean(
+    platformOffer
+      ? platformOffer.is_demo || platformOffer.price_status === "demo_estimate"
+      : product.best_deal_is_demo || product.best_deal_label === "Demo Estimate"
+  );
   const sourceLabel = platformOffer
     ? platformOffer.source_label || (isDemoOffer ? "Demo Estimate" : "Official API")
     : product.best_deal_label || (isDemoOffer ? "Demo Estimate" : null);
@@ -39,16 +41,28 @@ export default function ProductCard({
   const isPriceUnavailable = Boolean(
     platformOffer ? platformOffer.is_unavailable || platformOffer.total_price == null : product.price_unavailable
   );
-  const isExpiredOffer = Boolean(platformOffer ? platformOffer.is_expired : false);
+  const isExpiredOffer = Boolean(
+    platformOffer
+      ? platformOffer.is_expired || platformOffer.price_status === "expired"
+      : product.best_deal_is_expired
+  );
   const dealUrlLabel = platformOffer
     ? getOfferUrlLabel(platformOffer, displayMerchantName)
     : product.best_deal_url_label ||
       (product.best_deal_is_search_url && displayMerchantName
         ? `Search on ${displayMerchantName}`
         : "View Deal");
-  const lastUpdatedLabel = formatUpdatedAt(
-    platformOffer ? platformOffer.last_updated : product.best_deal_last_updated
+  const rawLastUpdated = platformOffer
+    ? platformOffer.last_updated
+    : product.best_deal_last_updated;
+  const isTimestampOutdated = Boolean(
+    isExpiredOffer || isTimestampStale(rawLastUpdated)
   );
+  const timestampLabel = getTimestampLabel(rawLastUpdated, {
+    isDemo: isDemoOffer,
+    isExpired: isExpiredOffer,
+    isUnavailable: isPriceUnavailable,
+  });
   const matchLabel = platformOffer ? platformOffer.match_label : product.best_deal_match_label;
 
   const hasVerifiedDiscount = Boolean(
@@ -135,17 +149,31 @@ export default function ProductCard({
         )}
 
         {/* Platform logo & comparison highlight */}
-        {displayMerchantName && (
+        {(displayMerchantName || isDemoOffer) && (
           <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl bg-slate-50/90 px-2.5 py-2 ring-1 ring-slate-100">
-            <PlatformLogo
-              slug={displayMerchantSlug}
-              name={displayMerchantName}
-              size="xs"
-              showName={Boolean(platformOffer)}
-            />
-            {!platformOffer && (
-              <span className="text-xs font-semibold text-emerald-700">
-                Best offer on {displayMerchantName}
+            {displayMerchantName && (
+              <PlatformLogo
+                slug={displayMerchantSlug}
+                name={displayMerchantName}
+                size="xs"
+                showName={Boolean(platformOffer)}
+              />
+            )}
+            {displayMerchantName && !platformOffer && (
+              <span
+                className={`text-xs font-semibold ${
+                  isDemoOffer || isExpiredOffer || isPriceUnavailable
+                    ? "text-amber-800"
+                    : "text-emerald-700"
+                }`}
+              >
+                {isPriceUnavailable
+                  ? `Price unavailable on ${displayMerchantName}`
+                  : isExpiredOffer
+                  ? `Last listed on ${displayMerchantName}`
+                  : isDemoOffer
+                  ? `Lowest estimate on ${displayMerchantName}`
+                  : `Best offer on ${displayMerchantName}`}
               </span>
             )}
             {sourceLabel && (
@@ -168,10 +196,22 @@ export default function ProductCard({
           </div>
         )}
 
-        {(matchLabel || lastUpdatedLabel) && (
-          <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1 text-[10px] text-slate-400">
-            {matchLabel && !isDemoOffer && <span>Match: {matchLabel}</span>}
-            {lastUpdatedLabel && <span className="ml-auto">Updated {lastUpdatedLabel}</span>}
+        {((matchLabel && !isDemoOffer) || timestampLabel) && (
+          <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1 text-[10px]">
+            {matchLabel && !isDemoOffer && (
+              <span className="text-slate-400">Match: {matchLabel}</span>
+            )}
+            {timestampLabel && (
+              <span
+                className={`ml-auto ${
+                  isDemoOffer || isTimestampOutdated
+                    ? "font-medium text-amber-700"
+                    : "text-slate-400"
+                }`}
+              >
+                {timestampLabel}
+              </span>
+            )}
           </div>
         )}
 
